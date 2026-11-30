@@ -12,6 +12,16 @@ fn main() {
         println!("cargo:rustc-env=TESTRIX_LOCAL_BUILD_TIME={build_time}");
     }
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=assets/Info.plist");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+        let plist_path = std::path::Path::new(&manifest_dir).join("assets/Info.plist");
+        println!(
+            "cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+            plist_path.display()
+        );
+    }
+
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         // Windows defaults to a 1 MB main-thread stack, which is too small for unoptimized
         // GPUI layout/render frames in dev builds; match macOS/Linux's 8 MB stack.
