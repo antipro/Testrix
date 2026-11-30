@@ -6,6 +6,8 @@ A native desktop API client and YAML-backed request workbench built with **Rust*
 
 ![Testrix Screenshot](docs/Screenshot.png)
 
+![Testrix Workflow Demo](docs/workflow-demo.gif)
+
 ## Highlights & Features
 
 1. **Top-right Profile & Environment Variables**: Active profile selector (`Development`, `Staging`, `Production`, `No Environment`) and an `Env Vars` drawer (`Cmd+E` / `Ctrl+E`) supporting `{{variable}}` interpolation, masked secret variables, and **merging variables from other profiles** (`Merge from…`).
