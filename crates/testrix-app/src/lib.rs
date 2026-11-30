@@ -20,5 +20,6 @@ mod sidebar_pane;
 mod theme_helpers;
 mod tray;
 
+pub use actions::{OpenAbout, OpenPreferences, set_macos_process_name};
 pub use app_view::{TestrixApp, init_app, open_main_window};
 pub use tray::{SingleInstanceGuard, acquire_single_instance_or_activate_existing, init_system_tray};

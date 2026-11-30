@@ -928,3 +928,149 @@ fn preferences_navigation_theme_fonts_and_custom_keymap(cx: &mut TestAppContext)
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn opening_http_request_selects_tab_and_scrolls_into_view(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    ensure_seeded_workspace(dir.path()).unwrap();
+    let workspace = load_workspace(dir.path()).unwrap();
+    let starter = workspace.find_project("proj-starter").unwrap();
+    let req_dir = starter.requests[0].file_path.parent().unwrap();
+    let mut extra_ids = Vec::new();
+    for i in 0..12 {
+        let node = testrix_storage::create_request(
+            req_dir,
+            &format!("Overflow Request {i:02}"),
+            HttpMethod::Get,
+            &format!("https://example.com/overflow/{i}"),
+        )
+        .unwrap();
+        extra_ids.push(node.doc.id);
+    }
+
+    cx.update(init_app);
+    let (handle, app) = open_testrix_test_window(cx, dir.path().to_path_buf());
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // Open all extra requests so the tab bar overflows horizontally.
+        for id in &extra_ids {
+            app.update(cx, |this, cx| {
+                this.open_node(
+                    ExplorerNode::Request {
+                        project_id: "proj-starter".to_string(),
+                        request_id: id.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+        }
+
+        let last_id = extra_ids.last().unwrap();
+        assert_eq!(
+            app.read(cx).active_tab_key(cx).as_deref(),
+            Some(format!("req:{last_id}").as_str())
+        );
+
+        let bar_bounds = window.find("center-workbench-pane").bounds();
+        let last_tab_close = window.find(format!("close-tab-req:{last_id}")).bounds();
+        assert!(
+            last_tab_close.left() >= bar_bounds.left()
+                && last_tab_close.right() <= bar_bounds.right(),
+            "last tab close button {last_tab_close:?} should be inside tab bar {bar_bounds:?}"
+        );
+
+        // Clicking the initial request in the explorer (currently scrolled off-screen to the left)
+        // must select it and scroll its tab back into the viewport.
+        app.update(cx, |this, cx| {
+            this.open_node(
+                ExplorerNode::Request {
+                    project_id: "proj-starter".to_string(),
+                    request_id: "req-inspect-get".to_string(),
+                },
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+
+        assert_eq!(
+            app.read(cx).active_tab_key(cx).as_deref(),
+            Some("req:req-inspect-get")
+        );
+        let first_tab_close = window.find("close-tab-req:req-inspect-get").bounds();
+        assert!(
+            first_tab_close.left() >= bar_bounds.left()
+                && first_tab_close.right() <= bar_bounds.right(),
+            "first tab close button {first_tab_close:?} should be scrolled into tab bar {bar_bounds:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn macos_system_menu_registers_about_and_preferences_actions(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let _tree = ensure_seeded_workspace(dir.path()).unwrap();
+
+    cx.update(init_app);
+
+    #[cfg(target_os = "macos")]
+    cx.update(|cx| {
+        let menus = cx.get_menus().expect("macOS system menu should be set");
+        let app_menu = menus
+            .iter()
+            .find(|m| m.name.as_ref() == "Testrix")
+            .expect("Testrix application menu should exist");
+        let action_names: Vec<&str> = app_menu
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                gpui_kit::OwnedMenuItem::Action { name, .. } => Some(name.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            action_names,
+            vec!["About Testrix", "Preferences...", "Quit Testrix"]
+        );
+    });
+
+    let (handle, app) = open_testrix_test_window(cx, dir.path().to_path_buf());
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.activate_window();
+        window.render_frame(cx);
+        gpui_kit::Focusable::focus_handle(app.read(cx), cx).focus(window, cx);
+        window.render_frame(cx);
+
+        window.dispatch_action(Box::new(testrix_app::OpenAbout), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("about-done-btn").is_some(),
+            "OpenAbout action should open the About dialog"
+        );
+        window.click("about-done-btn", cx);
+        window.render_frame(cx);
+
+        gpui_kit::Focusable::focus_handle(app.read(cx), cx).focus(window, cx);
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(testrix_app::OpenPreferences), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("pref-nav-general").is_some(),
+            "OpenPreferences action should open the Preferences dialog"
+        );
+    })
+    .unwrap();
+}

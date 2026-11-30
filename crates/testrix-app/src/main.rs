@@ -12,7 +12,7 @@ use gpui_kit::assets::AllAssets;
 use testrix_app::{
     acquire_single_instance_or_activate_existing,
     cli_api::{execute_cli_api_detailed, format_api_error, is_api_resource},
-    init_app, init_system_tray, open_main_window,
+    init_app, init_system_tray, open_main_window, set_macos_process_name,
 };
 use testrix_storage::{
     default_workspace_dir, init_or_load_config, load_project, load_workspace,
@@ -279,6 +279,7 @@ fn main() -> ExitCode {
 
     let workspace_dir = resolve_startup_workspace_dir(cli.workspace);
 
+    set_macos_process_name();
     gpui_kit::application()
         .with_assets(AllAssets)
         .run(move |cx| {

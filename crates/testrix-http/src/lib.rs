@@ -9,7 +9,7 @@ mod upgrade;
 
 pub use error::HttpError;
 pub use git_sync::{
-    RemoteSyncPushResult, RemoteSyncRepoSummary, RemoteSyncState, SyncLoginResult,
+    GitSyncError, RemoteSyncPushResult, RemoteSyncRepoSummary, RemoteSyncState, SyncLoginResult,
     delete_remote_sync_repo, fetch_remote_sync_state, list_remote_sync_repos, login_sync_server,
     push_merged_sync_state,
 };

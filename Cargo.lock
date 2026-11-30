@@ -10034,6 +10034,7 @@ dependencies = [
  "gpui-shell",
  "image",
  "lsp-types",
+ "objc2-foundation 0.3.2",
  "raw-window-handle",
  "ropey",
  "serde",

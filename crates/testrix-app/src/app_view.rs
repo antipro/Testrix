@@ -9,7 +9,7 @@ use gpui_kit::{
     component::scroll::ScrollableElement as _,
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, Image, ImageFormat,
     ImageSource, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, WindowOptions, img,
     assets::IconName as LucideIcon,
     base::TestSupportExt as _,
@@ -50,11 +50,12 @@ use testrix_core::{
     resolve_request_auth,
 };
 use testrix_http::{
-    DownloadProgressState, HttpRunner, OneshotTryRecvError, ReleaseInfo, ShareChannel, ShareFile,
-    check_for_upgrade, collect_project_yaml_files, dispatch_share_future, download_release_asset,
-    delete_remote_sync_repo, fetch_remote_sync_state, launch_installer, login_sync_server,
-    login_testrix_server, push_merged_sync_state, revoke_cloudflare_r2_share,
-    revoke_testrix_server_share, upload_to_cloudflare_r2, upload_to_testrix_server,
+    DownloadProgressState, GitSyncError, HttpRunner, OneshotTryRecvError, ReleaseInfo,
+    ShareChannel, ShareFile, check_for_upgrade, collect_project_yaml_files,
+    delete_remote_sync_repo, dispatch_share_future, download_release_asset,
+    fetch_remote_sync_state, launch_installer, login_sync_server, login_testrix_server,
+    push_merged_sync_state, revoke_cloudflare_r2_share, revoke_testrix_server_share,
+    upload_to_cloudflare_r2, upload_to_testrix_server,
 };
 use testrix_storage::{
     GitCommitInfo, PersistedShareRecord, ShareSettings, SyncSettings,
@@ -78,8 +79,9 @@ use tracing::{error, info};
 use crate::{
     actions::{
         APP_KEY_CONTEXT, CUSTOMIZABLE_SHORTCUTS, CancelRequest, CloseActiveTab, FocusQuickSearch,
-        NewFolder, NewProject, NewRequest, Quit, ReloadWorkspace, SaveActive, SendRequest,
-        ToggleEnvSheet, ToggleTheme, apply_keybindings, effective_shortcut, validate_shortcut,
+        NewFolder, NewProject, NewRequest, OpenAbout, OpenPreferences, Quit, ReloadWorkspace,
+        SaveActive, SendRequest, ToggleEnvSheet, ToggleTheme, apply_keybindings,
+        effective_shortcut, validate_shortcut,
     },
     container_editor::{ActiveShareRecord, ContainerTabEvent, ContainerTabView},
     env_editor::{EnvEditorEvent, EnvEditorView},
@@ -345,6 +347,7 @@ pub struct TestrixApp {
     tabs: Vec<WorkbenchTab>,
     active_tab_ix: Option<usize>,
     context_tab_ix: Option<usize>,
+    tab_scroll_handle: ScrollHandle,
     remember_open_tabs: bool,
     remember_responses: bool,
     close_behavior: Option<String>,
@@ -527,6 +530,7 @@ impl TestrixApp {
             tabs: Vec::new(),
             active_tab_ix: None,
             context_tab_ix: None,
+            tab_scroll_handle: ScrollHandle::new(),
             remember_open_tabs: cfg.remember_open_tabs,
             remember_responses: cfg.remember_responses,
             close_behavior: cfg.close_behavior.clone(),
@@ -848,7 +852,7 @@ impl TestrixApp {
                 if let Some(active_key) = tab_state.active_tab_key
                     && let Some(ix) = self.tabs.iter().position(|t| t.key(cx) == active_key)
                 {
-                    self.active_tab_ix = Some(ix);
+                    self.set_active_tab(ix);
                     self.reveal_and_select_in_explorers(&active_key, cx);
                 }
                 self.persist_open_tabs(cx);
@@ -1136,7 +1140,7 @@ impl TestrixApp {
                     );
                     self._subscriptions.push(sub);
                     self.tabs.push(WorkbenchTab::Request(tab_view));
-                    self.active_tab_ix = Some(self.tabs.len() - 1);
+                    self.set_active_tab(self.tabs.len() - 1);
                     self.refresh_dirty_indicators(cx);
                     cx.notify();
                 }
@@ -1351,7 +1355,7 @@ impl TestrixApp {
     ) {
         let target_key = format!("pkg:{set_id}");
         if let Some(ix) = self.tabs.iter().position(|t| t.key(cx) == target_key) {
-            self.active_tab_ix = Some(ix);
+            self.set_active_tab(ix);
             self.persist_open_tabs(cx);
             cx.notify();
             return;
@@ -1379,7 +1383,7 @@ impl TestrixApp {
         );
         self._subscriptions.push(sub);
         self.tabs.push(WorkbenchTab::Package(view));
-        self.active_tab_ix = Some(self.tabs.len() - 1);
+        self.set_active_tab(self.tabs.len() - 1);
         self.refresh_dirty_indicators(cx);
         self.persist_open_tabs(cx);
         cx.notify();
@@ -1822,6 +1826,11 @@ impl TestrixApp {
         });
     }
 
+    fn set_active_tab(&mut self, ix: usize) {
+        self.active_tab_ix = Some(ix);
+        self.tab_scroll_handle.scroll_to_item(ix);
+    }
+
     fn set_active_project(&mut self, project_id: &str, _window: &mut Window, _cx: &mut Context<Self>) {
         if self.workspace.active_project_id.as_deref() == Some(project_id) {
             return;
@@ -1853,7 +1862,7 @@ impl TestrixApp {
         };
 
         if let Some(existing_ix) = self.tabs.iter().position(|tab| tab.key(cx) == target_key) {
-            self.active_tab_ix = Some(existing_ix);
+            self.set_active_tab(existing_ix);
             self.reveal_and_select_in_explorers(&target_key, cx);
             self.persist_open_tabs(cx);
             cx.notify();
@@ -1949,7 +1958,7 @@ impl TestrixApp {
         };
 
         self.tabs.push(new_tab);
-        self.active_tab_ix = Some(self.tabs.len() - 1);
+        self.set_active_tab(self.tabs.len() - 1);
         self.reveal_and_select_in_explorers(&target_key, cx);
         self.refresh_dirty_indicators(cx);
         self.persist_open_tabs(cx);
@@ -4642,6 +4651,18 @@ impl TestrixApp {
                                                                         this.share_settings.share_email = login.email.clone();
                                                                         this.share_settings.share_token = login.token;
                                                                         let _ = save_config_share_settings(&this.share_settings);
+                                                                        if (this.sync_settings.sync_server_url.trim().is_empty()
+                                                                            || this.sync_settings.sync_server_url.trim()
+                                                                                == this.share_settings.share_server_url.trim())
+                                                                            && (this.sync_settings.sync_email.trim().is_empty()
+                                                                                || this.sync_settings.sync_email.trim()
+                                                                                    == login.email.trim())
+                                                                        {
+                                                                            this.sync_settings.sync_email = login.email.clone();
+                                                                            this.sync_settings.sync_token =
+                                                                                this.share_settings.share_token.clone();
+                                                                            let _ = save_config_sync_settings(&this.sync_settings);
+                                                                        }
                                                                         this.sync_share_settings_to_tabs(cx);
                                                                         this.maybe_auto_git_sync(window, cx);
                                                                         cx.notify();
@@ -5736,7 +5757,34 @@ impl TestrixApp {
         (server_url, email, token, repo_slug)
     }
 
+    fn clear_expired_sync_token(&mut self, failed_token: &str, cx: &mut Context<Self>) {
+        let failed = failed_token.trim();
+        if !self.sync_settings.sync_token.trim().is_empty()
+            && (failed.is_empty() || self.sync_settings.sync_token.trim() == failed)
+        {
+            self.sync_settings.sync_token.clear();
+            let _ = save_config_sync_settings(&self.sync_settings);
+        }
+        if !self.share_settings.share_token.trim().is_empty()
+            && !failed.is_empty()
+            && self.share_settings.share_token.trim() == failed
+        {
+            self.share_settings.share_token.clear();
+            let _ = save_config_share_settings(&self.share_settings);
+            self.sync_share_settings_to_tabs(cx);
+        }
+    }
+
     fn open_git_sync_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_git_sync_dialog_with_notice(false, window, cx);
+    }
+
+    fn open_git_sync_dialog_with_notice(
+        &mut self,
+        auth_expired: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (current_url, current_email, _, current_slug) = self.effective_sync_credentials();
         let current_url = if current_url.is_empty() {
             "http://localhost:3456".to_string()
@@ -5764,17 +5812,22 @@ impl TestrixApp {
                 .placeholder("workspace")
                 .default_value(current_slug)
         });
+        let relogin_mode = cx.new(|_| false);
 
         let app_entity = cx.entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let app_ref = app_entity.read(cx);
             let (_, signed_in_email, eff_token, _) = app_ref.effective_sync_credentials();
             let logged_in = !eff_token.is_empty();
+            let is_relogin = *relogin_mode.read(cx);
+            let show_login_form = !logged_in || is_relogin;
             let syncing = app_ref.sync_in_progress;
 
             let app_login = app_entity.clone();
             let app_logout = app_entity.clone();
             let app_sync = app_entity.clone();
+            let relogin_toggle = relogin_mode.clone();
+            let relogin_cancel = relogin_mode.clone();
 
             let url_login = server_url_input.clone();
             let email_login = email_input.clone();
@@ -5797,6 +5850,18 @@ impl TestrixApp {
                                 .text_color(cx.theme().muted_foreground)
                                 .child("Independent 3-way Git merge between your local workspace and node-web (separate from Sharing)."),
                         )
+                        .when(auth_expired && !logged_in, |col| {
+                            col.child(
+                                div()
+                                    .p_2p5()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(cx.theme().warning)
+                                    .bg(cx.theme().warning.opacity(0.1))
+                                    .text_xs()
+                                    .child("Your Git Sync auth token expired or is invalid. Please sign in again to continue syncing."),
+                            )
+                        })
                         .child(
                             Form::new()
                                 .child(
@@ -5809,7 +5874,7 @@ impl TestrixApp {
                                         .label("Sync Repository Slug")
                                         .child(Input::new(&repo_slug_input)),
                                 )
-                                .when(!logged_in, |form| {
+                                .when(show_login_form, |form| {
                                     form.child(
                                         Field::new()
                                             .label("Email")
@@ -5822,7 +5887,7 @@ impl TestrixApp {
                                     )
                                 }),
                         )
-                        .when(logged_in, |col| {
+                        .when(logged_in && !is_relogin, |col| {
                             col.child(
                                 h_flex()
                                     .justify_between()
@@ -5838,15 +5903,32 @@ impl TestrixApp {
                                             .child(format!("Signed in as {signed_in_email}")),
                                     )
                                     .child(
-                                        Button::new("git-sync-signout")
-                                            .outline()
-                                            .xsmall()
-                                            .label("Sign Out")
-                                            .on_click(move |_, window, cx| {
-                                                app_logout.update(cx, |this, cx| {
-                                                    this.confirm_logout_with_cloud_cleanup(window, cx);
-                                                });
-                                            }),
+                                        h_flex()
+                                            .gap_1p5()
+                                            .child(
+                                                Button::new("git-sync-relogin")
+                                                    .outline()
+                                                    .xsmall()
+                                                    .label("Re-login")
+                                                    .on_click(move |_, window, cx| {
+                                                        relogin_toggle.update(cx, |v, cx| {
+                                                            *v = true;
+                                                            cx.notify();
+                                                        });
+                                                        window.refresh();
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("git-sync-signout")
+                                                    .outline()
+                                                    .xsmall()
+                                                    .label("Sign Out")
+                                                    .on_click(move |_, window, cx| {
+                                                        app_logout.update(cx, |this, cx| {
+                                                            this.confirm_logout_with_cloud_cleanup(window, cx);
+                                                        });
+                                                    }),
+                                            ),
                                     ),
                             )
                         }),
@@ -5854,15 +5936,29 @@ impl TestrixApp {
                 .footer(
                     DialogFooter::new()
                         .gap_2()
+                        .when(logged_in && is_relogin, |footer| {
+                            footer.child(
+                                Button::new("git-sync-cancel-relogin")
+                                    .outline()
+                                    .label("Back")
+                                    .on_click(move |_, window, cx| {
+                                        relogin_cancel.update(cx, |v, cx| {
+                                            *v = false;
+                                            cx.notify();
+                                        });
+                                        window.refresh();
+                                    }),
+                            )
+                        })
                         .child(
                             DialogClose::new()
                                 .child(Button::new("git-sync-close").label("Close").outline()),
                         )
-                        .when(!logged_in, |footer| {
+                        .when(show_login_form, |footer| {
                             footer.child(
                                 Button::new("git-sync-login")
                                     .primary()
-                                    .label("Sign In")
+                                    .label(if is_relogin { "Re-login & Sync" } else { "Sign In" })
                                     .on_click(move |_, window, cx| {
                                         let url = url_login.read(cx).value().trim().to_string();
                                         let email = email_login.read(cx).value().trim().to_string();
@@ -5880,7 +5976,7 @@ impl TestrixApp {
                                     }),
                             )
                         })
-                        .when(logged_in, |footer| {
+                        .when(logged_in && !is_relogin, |footer| {
                             footer.child(
                                 Button::new("git-sync-merge-btn")
                                     .primary()
@@ -6010,17 +6106,22 @@ impl TestrixApp {
         cx.notify();
 
         let workspace_root = self.workspace_dir.clone();
+        let failed_token_ref = token.clone();
         let rx = dispatch_share_future(async move {
             if let Err(err) = ensure_workspace_git_repo(&workspace_root) {
-                return Err(format!("Failed initializing local git repo: {err}"));
+                return Err(GitSyncError::Other(format!(
+                    "Failed initializing local git repo: {err}"
+                )));
             }
             if let Err(err) = commit_workspace_change(&workspace_root, "Pre-sync local snapshot") {
-                return Err(format!("Failed committing local changes: {err}"));
+                return Err(GitSyncError::Other(format!(
+                    "Failed committing local changes: {err}"
+                )));
             }
             let local_files = collect_workspace_tracked_files(&workspace_root)
-                .map_err(|e| format!("Failed reading local files: {e}"))?;
+                .map_err(|e| GitSyncError::Other(format!("Failed reading local files: {e}")))?;
             let base_snap = load_sync_base(&workspace_root, &repo_slug)
-                .map_err(|e| format!("Failed loading sync base: {e}"))?;
+                .map_err(|e| GitSyncError::Other(format!("Failed loading sync base: {e}")))?;
             let known_head = base_snap
                 .as_ref()
                 .and_then(|s| s.remote_head_oid.as_deref());
@@ -6039,7 +6140,7 @@ impl TestrixApp {
                 remote.files
             };
             let merge = three_way_merge_trees(&base_files, &local_files, &remote_files)
-                .map_err(|e| format!("3-way merge failed: {e}"))?;
+                .map_err(|e| GitSyncError::Other(format!("3-way merge failed: {e}")))?;
 
             if merge.local_changed {
                 apply_synced_files_and_commit(
@@ -6048,7 +6149,9 @@ impl TestrixApp {
                     &merge.deleted_local_paths,
                     "Sync merge with node-web",
                 )
-                .map_err(|e| format!("Failed applying merged files locally: {e}"))?;
+                .map_err(|e| {
+                    GitSyncError::Other(format!("Failed applying merged files locally: {e}"))
+                })?;
             }
 
             let mut next_remote_head = remote.head_oid.clone();
@@ -6090,7 +6193,7 @@ impl TestrixApp {
                     files: merge.merged_files.clone(),
                 },
             )
-            .map_err(|e| format!("Failed saving sync base: {e}"))?;
+            .map_err(|e| GitSyncError::Other(format!("Failed saving sync base: {e}")))?;
 
             Ok(merge)
         });
@@ -6132,7 +6235,15 @@ impl TestrixApp {
                                 );
                             }
                         }
-                        Ok(Err(err)) => {
+                        Ok(Err(GitSyncError::Unauthorized(err))) => {
+                            this.clear_expired_sync_token(&failed_token_ref, cx);
+                            window.push_notification(
+                                format!("Git Sync session expired ({err}). Please sign in again."),
+                                cx,
+                            );
+                            this.open_git_sync_dialog_with_notice(true, window, cx);
+                        }
+                        Ok(Err(GitSyncError::Other(err))) => {
                             window.push_notification(format!("Git Sync failed: {err}"), cx);
                         }
                         Err(_) => {
@@ -6927,6 +7038,10 @@ impl Render for TestrixApp {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_app_exit(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenAbout, window, cx| this.open_about_dialog(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenPreferences, window, cx| {
+                this.open_preferences_dialog(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SaveActive, _, cx| this.save_active_tab(cx)))
             .on_action(cx.listener(|this, _: &SendRequest, window, cx| {
                 this.send_active_request(window, cx);
@@ -7257,6 +7372,7 @@ impl TestrixApp {
                     .small()
                     .menu(true)
                     .max_width(px(220.))
+                    .track_scroll(&self.tab_scroll_handle)
                     .selected_index(selected_ix)
                     .on_click(cx.listener(|this, ix: &usize, window, cx| {
                         if *ix < this.tabs.len() {
@@ -7580,6 +7696,24 @@ pub fn init_app(cx: &mut App) {
     gpui_shell::init(cx);
     crate::theme_helpers::configure_syntax_highlighting(cx);
     crate::actions::init_keybindings(cx);
+    crate::actions::init_menus(cx);
+}
+
+fn register_main_window_action<A: gpui_kit::Action>(
+    handle: gpui_kit::AnyWindowHandle,
+    app_entity: gpui_kit::WeakEntity<TestrixApp>,
+    cx: &mut App,
+    handler: impl Fn(&mut TestrixApp, &mut Window, &mut Context<TestrixApp>) + 'static,
+) {
+    cx.on_action(move |_: &A, cx| {
+        cx.activate(true);
+        let _ = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            if let Some(app) = app_entity.upgrade() {
+                app.update(cx, |this, cx| handler(this, window, cx));
+            }
+        });
+    });
 }
 
 /// Opens the main Testrix desktop window with native titlebar integration.
@@ -7601,6 +7735,21 @@ pub fn open_main_window(
         tracing::info!(actual_bounds = ?window.bounds(), viewport = ?window.viewport_size(), "created Testrix window");
         cx.new(|cx| TestrixApp::new(workspace_dir, window, cx))
     })?;
+    let weak_app = entity.downgrade();
+    register_main_window_action::<OpenAbout>(handle, weak_app.clone(), cx, |this, window, cx| {
+        this.open_about_dialog(window, cx);
+    });
+    register_main_window_action::<OpenPreferences>(
+        handle,
+        weak_app.clone(),
+        cx,
+        |this, window, cx| {
+            this.open_preferences_dialog(window, cx);
+        },
+    );
+    register_main_window_action::<Quit>(handle, weak_app, cx, |this, window, cx| {
+        this.request_app_exit(window, cx);
+    });
     let _ = handle.update(cx, |_, window, _| {
         window.set_window_title("Testrix — YAML API Workbench");
         window.activate_window();

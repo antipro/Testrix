@@ -83,6 +83,38 @@ struct PushSyncBody<'a> {
     name: &'a str,
 }
 
+/// Error returned by Git Sync HTTP operations against `node-web`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitSyncError {
+    /// HTTP 401 Unauthorized (e.g., expired or invalid bearer token).
+    Unauthorized(String),
+    /// Any other network, HTTP, or serialization error.
+    Other(String),
+}
+
+impl GitSyncError {
+    /// Returns true if the server rejected the request due to missing/expired authentication.
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Unauthorized(_))
+    }
+}
+
+impl std::fmt::Display for GitSyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unauthorized(msg) | Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for GitSyncError {}
+
+impl From<String> for GitSyncError {
+    fn from(msg: String) -> Self {
+        Self::Other(msg)
+    }
+}
+
 fn normalize_base_url(server_url: &str) -> Result<String, String> {
     let base = server_url.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
@@ -91,18 +123,22 @@ fn normalize_base_url(server_url: &str) -> Result<String, String> {
     Ok(base)
 }
 
-async fn extract_error(resp: reqwest::Response) -> String {
+async fn extract_sync_error(resp: reqwest::Response) -> GitSyncError {
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
-    if let Ok(parsed) = serde_json::from_str::<ApiErrorBody>(&text)
+    let message = if let Ok(parsed) = serde_json::from_str::<ApiErrorBody>(&text)
         && let Some(err) = parsed.error
     {
-        return err;
-    }
-    if text.trim().is_empty() {
+        err
+    } else if text.trim().is_empty() {
         format!("HTTP {status}")
     } else {
         format!("HTTP {status}: {}", text.trim())
+    };
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        GitSyncError::Unauthorized(message)
+    } else {
+        GitSyncError::Other(message)
     }
 }
 
@@ -154,7 +190,7 @@ pub async fn login_sync_server(
 pub async fn list_remote_sync_repos(
     server_url: &str,
     token: &str,
-) -> Result<Vec<RemoteSyncRepoSummary>, String> {
+) -> Result<Vec<RemoteSyncRepoSummary>, GitSyncError> {
     let base = normalize_base_url(server_url)?;
     let client = reqwest::Client::new();
     let resp = client
@@ -162,16 +198,16 @@ pub async fn list_remote_sync_repos(
         .bearer_auth(token.trim())
         .send()
         .await
-        .map_err(|e| format!("Failed fetching sync repos: {e}"))?;
+        .map_err(|e| GitSyncError::Other(format!("Failed fetching sync repos: {e}")))?;
 
     if !resp.status().is_success() {
-        return Err(extract_error(resp).await);
+        return Err(extract_sync_error(resp).await);
     }
 
     let parsed: ListReposResponse = resp
         .json()
         .await
-        .map_err(|e| format!("Invalid sync repos response: {e}"))?;
+        .map_err(|e| GitSyncError::Other(format!("Invalid sync repos response: {e}")))?;
     Ok(parsed.repos)
 }
 
@@ -182,11 +218,13 @@ pub async fn fetch_remote_sync_state(
     token: &str,
     repo_slug: &str,
     known_head_oid: Option<&str>,
-) -> Result<RemoteSyncState, String> {
+) -> Result<RemoteSyncState, GitSyncError> {
     let base = normalize_base_url(server_url)?;
     let slug = repo_slug.trim();
     if slug.is_empty() {
-        return Err("Sync repository slug is required.".to_string());
+        return Err(GitSyncError::Other(
+            "Sync repository slug is required.".to_string(),
+        ));
     }
     let client = reqwest::Client::new();
     let mut url = format!("{base}/api/sync/repos/{slug}/state?create=1");
@@ -198,15 +236,15 @@ pub async fn fetch_remote_sync_state(
         .bearer_auth(token.trim())
         .send()
         .await
-        .map_err(|e| format!("Failed fetching remote sync state: {e}"))?;
+        .map_err(|e| GitSyncError::Other(format!("Failed fetching remote sync state: {e}")))?;
 
     if !resp.status().is_success() {
-        return Err(extract_error(resp).await);
+        return Err(extract_sync_error(resp).await);
     }
 
     resp.json::<RemoteSyncState>()
         .await
-        .map_err(|e| format!("Invalid remote sync state JSON: {e}"))
+        .map_err(|e| GitSyncError::Other(format!("Invalid remote sync state JSON: {e}")))
 }
 
 /// Pushes changed and deleted files to `node-web` (`POST /api/sync/repos/:slug/push`) with
@@ -220,11 +258,13 @@ pub async fn push_merged_sync_state(
     deleted_paths: &[String],
     replace_tree: bool,
     message: &str,
-) -> Result<RemoteSyncPushResult, String> {
+) -> Result<RemoteSyncPushResult, GitSyncError> {
     let base = normalize_base_url(server_url)?;
     let slug = repo_slug.trim();
     if slug.is_empty() {
-        return Err("Sync repository slug is required.".to_string());
+        return Err(GitSyncError::Other(
+            "Sync repository slug is required.".to_string(),
+        ));
     }
     let client = reqwest::Client::new();
     let body = PushSyncBody {
@@ -242,15 +282,15 @@ pub async fn push_merged_sync_state(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Failed pushing sync state: {e}"))?;
+        .map_err(|e| GitSyncError::Other(format!("Failed pushing sync state: {e}")))?;
 
     if !resp.status().is_success() {
-        return Err(extract_error(resp).await);
+        return Err(extract_sync_error(resp).await);
     }
 
     resp.json::<RemoteSyncPushResult>()
         .await
-        .map_err(|e| format!("Invalid sync push response JSON: {e}"))
+        .map_err(|e| GitSyncError::Other(format!("Invalid sync push response JSON: {e}")))
 }
 
 /// Deletes a Git Sync repository on `node-web` (`DELETE /api/sync/repos/:slug`).
@@ -258,7 +298,7 @@ pub async fn delete_remote_sync_repo(
     server_url: &str,
     token: &str,
     repo_slug: &str,
-) -> Result<(), String> {
+) -> Result<(), GitSyncError> {
     let base = normalize_base_url(server_url)?;
     let slug = repo_slug.trim();
     if slug.is_empty() {
@@ -270,11 +310,84 @@ pub async fn delete_remote_sync_repo(
         .bearer_auth(token.trim())
         .send()
         .await
-        .map_err(|e| format!("Failed deleting remote sync repo: {e}"))?;
+        .map_err(|e| GitSyncError::Other(format!("Failed deleting remote sync repo: {e}")))?;
 
     if resp.status() == reqwest::StatusCode::NOT_FOUND || resp.status().is_success() {
         Ok(())
     } else {
-        Err(extract_error(resp).await)
+        Err(extract_sync_error(resp).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    async fn spawn_mock_status_server(status_line: &str, body: &str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let status_line = status_line.to_string();
+        let body = body.to_string();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn fetch_remote_sync_state_returns_unauthorized_on_401() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let base = spawn_mock_status_server(
+                "401 Unauthorized",
+                r#"{"error":"Authentication required"}"#,
+            )
+            .await;
+            let err = fetch_remote_sync_state(&base, "expired-tok", "workspace", None)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err,
+                GitSyncError::Unauthorized("Authentication required".to_string())
+            );
+            assert!(err.is_unauthorized());
+        });
+    }
+
+    #[test]
+    fn push_merged_sync_state_returns_other_on_500() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let base = spawn_mock_status_server(
+                "500 Internal Server Error",
+                r#"{"error":"Database unavailable"}"#,
+            )
+            .await;
+            let files = BTreeMap::new();
+            let err =
+                push_merged_sync_state(&base, "tok", "workspace", None, &files, &[], false, "msg")
+                    .await
+                    .unwrap_err();
+            assert_eq!(
+                err,
+                GitSyncError::Other("Database unavailable".to_string())
+            );
+            assert!(!err.is_unauthorized());
+        });
     }
 }

@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Global, KeyBinding, Keystroke, actions,
+    App, Global, KeyBinding, Keystroke, Menu, MenuItem, SystemMenuType, actions,
     component::input::{Replace, Search},
 };
 
@@ -12,6 +12,8 @@ actions!(
     testrix,
     [
         Quit,
+        OpenAbout,
+        OpenPreferences,
         SaveActive,
         SendRequest,
         CancelRequest,
@@ -222,6 +224,8 @@ pub(crate) fn apply_keybindings(custom: &BTreeMap<String, String>, cx: &mut App)
     let mut bindings = vec![
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-q", Quit, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-,", OpenPreferences, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new(resolve("save_active"), SaveActive, Some(APP_KEY_CONTEXT)),
@@ -285,4 +289,32 @@ pub(crate) fn apply_keybindings(custom: &BTreeMap<String, String>, cx: &mut App)
     }
 
     cx.bind_keys(bindings);
+}
+
+/// Sets the macOS process name so the system menu bar displays `Testrix` even when unbundled.
+pub fn set_macos_process_name() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSProcessInfo, NSString};
+        NSProcessInfo::processInfo().setProcessName(&NSString::from_str("Testrix"));
+    }
+}
+
+/// Configures the macOS system application menu under the app title.
+pub(crate) fn init_menus(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        set_macos_process_name();
+        cx.set_menus([Menu::new("Testrix").items([
+            MenuItem::action("About Testrix", OpenAbout),
+            MenuItem::separator(),
+            MenuItem::action("Preferences...", OpenPreferences),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Quit Testrix", Quit),
+        ])]);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
 }
