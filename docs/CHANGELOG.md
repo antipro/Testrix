@@ -4,6 +4,16 @@ All notable changes to Testrix are documented in this file.
 
 ## [Unreleased]
 
+## [v1.2.0] - 2026-12-02
+
+### Added
+- Add **About** and **Preferences** entries to the macOS system menu bar.
+- Document the Package & DAG workflow in `README.md` with a DAG screenshot and animated workflow demo.
+
+### Changed
+- Use GitHub `releases.atom` and `expanded_assets` endpoints for self-upgrade update checks.
+- Embed `Info.plist` into the macOS binary so the system menu bar displays `Testrix`.
+
 ## [v1.1.0] - 2026-11-25
 
 ### Added
