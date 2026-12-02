@@ -10070,6 +10070,7 @@ name = "testrix-http"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "quick-xml",
  "reqwest",
  "serde",
  "serde_json",

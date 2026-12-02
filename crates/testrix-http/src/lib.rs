@@ -25,9 +25,11 @@ pub use share::{
 pub use tokio::sync::oneshot::error::TryRecvError as OneshotTryRecvError;
 pub use tokio_util::sync::CancellationToken;
 pub use upgrade::{
-    DownloadProgressState, GITHUB_RELEASES_LATEST_API, GITHUB_RELEASES_PAGE, ReleaseAsset,
-    ReleaseInfo, UpgradeCheckResult, check_for_upgrade, check_for_upgrade_from_url,
-    download_release_asset, is_newer_version, launch_installer, select_platform_asset,
+    DownloadProgressState, GITHUB_EXPANDED_ASSETS_BASE, GITHUB_RELEASES_ATOM,
+    GITHUB_RELEASES_LATEST_API, GITHUB_RELEASES_PAGE, ReleaseAsset, ReleaseInfo,
+    UpgradeCheckResult, check_for_upgrade, check_for_upgrade_from_atom_urls,
+    check_for_upgrade_from_url, download_release_asset, is_newer_version, launch_installer,
+    select_platform_asset,
 };
 
 #[cfg(test)]
