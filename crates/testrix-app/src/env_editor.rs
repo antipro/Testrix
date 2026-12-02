@@ -432,7 +432,7 @@ impl EnvEditorView {
         }
 
         let editor_entity = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, cx| {
             let ed_no = editor_entity.clone();
             let ed_yes = editor_entity.clone();
             let key_yes = key.clone();

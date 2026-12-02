@@ -1074,3 +1074,108 @@ fn macos_system_menu_registers_about_and_preferences_actions(cx: &mut TestAppCon
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn modal_dialogs_and_sheet_ignore_outside_clicks(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let _tree = ensure_seeded_workspace(dir.path()).unwrap();
+    cx.update(init_app);
+
+    let (handle, app) = open_testrix_test_window(cx, dir.path().to_path_buf());
+    let click_outside = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        let pos = gpui_kit::point(px(20.), px(80.));
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    };
+
+    // 1. About dialog stays open on outside click
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.activate_window();
+        window.render_frame(cx);
+        gpui_kit::Focusable::focus_handle(app.read(cx), cx).focus(window, cx);
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(testrix_app::OpenAbout), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("about-done-btn").is_some());
+        click_outside(window, cx);
+        assert!(
+            window.try_find("about-done-btn").is_some(),
+            "About dialog should stay open when clicking outside"
+        );
+        window.click("about-done-btn", cx);
+        window.render_frame(cx);
+
+        // 2. Preferences dialog stays open on outside click
+        gpui_kit::Focusable::focus_handle(app.read(cx), cx).focus(window, cx);
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(testrix_app::OpenPreferences), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("pref-done-btn").is_some());
+        click_outside(window, cx);
+        assert!(
+            window.try_find("pref-done-btn").is_some(),
+            "Preferences dialog should stay open when clicking outside"
+        );
+        window.click("pref-done-btn", cx);
+        window.render_frame(cx);
+
+        // 3. Workspace dialog stays open on outside click
+        window.click("open-workspace-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("workspace-dir-input").is_some());
+        click_outside(window, cx);
+        assert!(
+            window.try_find("workspace-dir-input").is_some(),
+            "Workspace dialog should stay open when clicking outside"
+        );
+        window.click("workspace-cancel-btn", cx);
+        window.render_frame(cx);
+
+        // 4. Environment sheet stays open on outside click
+        window.click("env-vars-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("env-sheet-done-btn").is_some());
+        click_outside(window, cx);
+        assert!(
+            window.try_find("env-sheet-done-btn").is_some(),
+            "Environment sheet should stay open when clicking outside"
+        );
+        window.click("env-sheet-done-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}

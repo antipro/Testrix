@@ -2049,7 +2049,7 @@ impl RequestTabView {
             "}"
         );
 
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, cx| {
             let section_title = |title: &'static str| {
                 div()
                     .text_xs()

@@ -4,6 +4,11 @@ All notable changes to Testrix are documented in this file.
 
 ## [Unreleased]
 
+## [v1.3.0] - 2026-12-02
+
+### Fixed
+- Make About, Preferences, Upgrade, and all other dialogs and sheets modal (`overlay_closable(false)`) so they lock the main window and do not dismiss when clicking outside.
+
 ## [v1.2.0] - 2026-12-02
 
 ### Added

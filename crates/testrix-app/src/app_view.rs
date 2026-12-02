@@ -1497,7 +1497,7 @@ impl TestrixApp {
         );
         self._subscriptions.push(sub);
 
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, window, cx| {
             if initial_focus.replace(false) {
                 input.focus_handle(cx).focus(window, cx);
             }
@@ -2233,7 +2233,7 @@ impl TestrixApp {
         let preview_cache = std::rc::Rc::new(std::cell::RefCell::new(initial_preview));
         let app_entity = cx.entity();
 
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, cx| {
             let commits_list = commits.clone();
             let sel_ix = selected_ix.get().min(commits_list.len().saturating_sub(1));
             let selected_commit = commits_list.get(sel_ix).cloned();
@@ -2732,7 +2732,7 @@ impl TestrixApp {
         let app_entity = cx.entity();
         let remember_state = std::rc::Rc::new(Cell::new(true));
 
-        window.open_dialog(cx, move |dialog, _, _cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, _cx| {
             let app_cancel = app_entity.clone();
             let app_tray = app_entity.clone();
             let app_quit = app_entity.clone();
@@ -2853,7 +2853,7 @@ impl TestrixApp {
         self.exit_prompt_open = true;
         let app_entity = cx.entity();
         let syncing_count = self.share_sync_count;
-        window.open_dialog(cx, move |dialog, _, _| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, _| {
             let app_cancel = app_entity.clone();
             let app_now = app_entity.clone();
             let app_wait = app_entity.clone();
@@ -3532,7 +3532,7 @@ impl TestrixApp {
         });
         let app_entity = cx.entity();
 
-        window.open_dialog(cx, move |dialog, _, _| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, _| {
             let path_browse = path_input.clone();
             let path_ok = path_input.clone();
             let app_ok = app_entity.clone();
@@ -3739,7 +3739,7 @@ impl TestrixApp {
     fn open_shares_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app_entity = cx.entity();
 
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, cx| {
             let shares = app_entity.read(cx).active_shares.clone();
             let app_for_revoke = app_entity.clone();
 
@@ -3956,7 +3956,7 @@ impl TestrixApp {
                 .default_value(current_share.share_access_token.clone())
         });
 
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, cx| {
             let (
                 remember_tabs,
                 remember_responses,
@@ -4821,7 +4821,7 @@ impl TestrixApp {
         let info = current_build_info();
         let app_entity = cx.entity();
 
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, cx| {
             let row = |label: &'static str, value: String| {
                 h_flex()
                     .w_full()
@@ -5144,7 +5144,7 @@ impl TestrixApp {
         let app_entity = cx.entity();
         let current_version = current_build_info().version;
 
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, cx| {
             let status = app_entity.read(cx).upgrade_status.clone();
             let app_download = app_entity.clone();
             let app_install = app_entity.clone();
@@ -5501,7 +5501,7 @@ impl TestrixApp {
         });
         let app_entity = cx.entity();
 
-        window.open_dialog(cx, move |dialog, _, _cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, _cx| {
             let app_ok = app_entity.clone();
             let app_no = app_entity.clone();
             let slug_ok = slug_input.clone();
@@ -5593,7 +5593,7 @@ impl TestrixApp {
             .collect();
 
         let app_entity = cx.entity();
-        window.open_dialog(cx, move |dialog, _, _cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, _cx| {
             let app_keep = app_entity.clone();
             let app_delete = app_entity.clone();
             let srv = if !server_url.is_empty() {
@@ -5815,7 +5815,7 @@ impl TestrixApp {
         let relogin_mode = cx.new(|_| false);
 
         let app_entity = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, _, cx| {
             let app_ref = app_entity.read(cx);
             let (_, signed_in_email, eff_token, _) = app_ref.effective_sync_credentials();
             let logged_in = !eff_token.is_empty();
@@ -6267,6 +6267,7 @@ impl TestrixApp {
             sheet
                 .title("Profiles & Environment Variables")
                 .size(px(640.))
+                .overlay_closable(false)
                 .child(div().size_full().p_4().child(env_editor.clone()))
                 .footer(
                     Button::new("env-sheet-done-btn")
@@ -6300,7 +6301,7 @@ impl TestrixApp {
         let app_entity = cx.entity();
         let initial_focus = Cell::new(true);
 
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, window, cx| {
             if initial_focus.replace(false) {
                 name_input.focus_handle(cx).focus(window, cx);
             }
@@ -6557,7 +6558,7 @@ impl TestrixApp {
         let app_entity = cx.entity();
         let initial_focus = Cell::new(true);
 
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, window, cx| {
             if initial_focus.replace(false) {
                 name_input.focus_handle(cx).focus(window, cx);
             }
@@ -6660,7 +6661,7 @@ impl TestrixApp {
         let app_entity = cx.entity();
         let initial_focus = Cell::new(true);
 
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::open_modal_dialog(window, cx, move |dialog, window, cx| {
             if initial_focus.replace(false) {
                 name_input.focus_handle(cx).focus(window, cx);
             }
