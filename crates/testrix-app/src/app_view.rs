@@ -65,7 +65,8 @@ use testrix_storage::{
     ensure_seeded_workspace, ensure_workspace_git_repo, import_project_bundle, init_or_load_config,
     list_file_commits, load_request_response, load_sync_base, load_workspace,
     load_workspace_environments, load_workspace_explorer_state, load_workspace_history,
-    load_workspace_sets, load_workspace_sidebar_panes, load_workspace_tabs, move_request,
+    load_workspace_sets, load_workspace_sidebar_panes, load_workspace_tabs, move_folder,
+    move_request,
     read_file_at_commit, restore_file_from_commit, save_config_appearance,
     save_config_key_bindings, save_config_preferences, save_config_share_settings,
     save_config_shared_projects, save_config_sync_settings, save_config_workspace_dir,
@@ -85,7 +86,7 @@ use crate::{
     },
     container_editor::{ActiveShareRecord, ContainerTabEvent, ContainerTabView},
     env_editor::{EnvEditorEvent, EnvEditorView},
-    explorer::ExplorerEvent,
+    explorer::{DragPreview, ExplorerEvent},
     history_panel::HistoryPanelEvent,
     package_editor::{PackageTabEvent, PackageTabView},
     request_editor::{RequestTabEvent, RequestTabView},
@@ -223,6 +224,12 @@ impl SelectItem for LanguageOption {
     fn value(&self) -> &Self::Value {
         &self.0
     }
+}
+
+#[derive(Clone)]
+struct DraggedWorkbenchTab {
+    from_ix: usize,
+    title: String,
 }
 
 #[derive(Clone)]
@@ -972,6 +979,19 @@ impl TestrixApp {
             } => self.move_request_node(
                 &source_project_id,
                 &request_id,
+                &target_project_id,
+                target_folder_id.as_deref(),
+                window,
+                cx,
+            ),
+            ExplorerEvent::MoveFolder {
+                source_project_id,
+                folder_id,
+                target_project_id,
+                target_folder_id,
+            } => self.move_folder_node(
+                &source_project_id,
+                &folder_id,
                 &target_project_id,
                 target_folder_id.as_deref(),
                 window,
@@ -3039,6 +3059,19 @@ impl TestrixApp {
         self.set_dirty_keys_in_explorers(dirty, cx);
     }
 
+    fn reorder_tab(&mut self, from_ix: usize, to_ix: usize, cx: &mut Context<Self>) {
+        let len = self.tabs.len();
+        if from_ix >= len || to_ix >= len || from_ix == to_ix {
+            return;
+        }
+        let tab = self.tabs.remove(from_ix);
+        self.tabs.insert(to_ix, tab);
+        self.active_tab_ix = compute_reordered_active_index(self.active_tab_ix, from_ix, to_ix);
+        self.context_tab_ix = None;
+        self.persist_open_tabs(cx);
+        cx.notify();
+    }
+
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(ix) {
             let key = tab.key(cx);
@@ -3059,6 +3092,41 @@ impl TestrixApp {
 
     fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let keys: Vec<String> = self.tabs.iter().map(|t| t.key(cx)).collect();
+        self.request_close_tabs(keys, window, cx);
+    }
+
+    fn close_tabs_to_left(&mut self, target_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self
+            .tabs
+            .iter()
+            .take(target_ix)
+            .map(|t| t.key(cx))
+            .collect();
+        self.request_close_tabs(keys, window, cx);
+    }
+
+    fn close_tabs_to_right(
+        &mut self,
+        target_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys: Vec<String> = self
+            .tabs
+            .iter()
+            .skip(target_ix + 1)
+            .map(|t| t.key(cx))
+            .collect();
+        self.request_close_tabs(keys, window, cx);
+    }
+
+    fn close_unmodified_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.is_dirty(cx))
+            .map(|t| t.key(cx))
+            .collect();
         self.request_close_tabs(keys, window, cx);
     }
 
@@ -3501,6 +3569,107 @@ impl TestrixApp {
                     insert_request_into_project(source_proj, None, removed);
                 }
                 window.push_notification(format!("Failed moving request: {err}"), cx);
+            }
+        }
+    }
+
+    fn move_folder_node(
+        &mut self,
+        source_project_id: &str,
+        folder_id: &str,
+        target_project_id: &str,
+        target_folder_id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target_folder_id == Some(folder_id) {
+            return;
+        }
+        let Some(target_dir) = self.workspace.find_project(target_project_id).and_then(|p| {
+            match target_folder_id {
+                Some(fid) => find_folder_dir_in_folders(&p.folders, fid),
+                None => Some(p.root_dir.clone()),
+            }
+        }) else {
+            return;
+        };
+
+        let Some(source_dir) = self
+            .workspace
+            .find_project(source_project_id)
+            .and_then(|p| find_folder_dir_in_folders(&p.folders, folder_id))
+        else {
+            return;
+        };
+        if target_dir == source_dir || target_dir.starts_with(&source_dir) {
+            window.push_notification(
+                "Cannot move a folder into itself or one of its subfolders.",
+                cx,
+            );
+            return;
+        }
+        if source_dir.parent() == Some(target_dir.as_path()) {
+            return;
+        }
+
+        let Some(source_proj) = self.workspace.find_project_mut(source_project_id) else {
+            return;
+        };
+        let Some((original_parent_id, removed)) = take_folder_from_project(source_proj, folder_id)
+        else {
+            return;
+        };
+
+        match move_folder(&removed, &target_dir) {
+            Ok(moved) => {
+                let moved_name = moved.doc.name.clone();
+                let mut folder_paths = Vec::new();
+                let mut request_paths = Vec::new();
+                collect_folder_subtree_paths(&moved, &mut folder_paths, &mut request_paths);
+
+                if let Some(target_proj) = self.workspace.find_project_mut(target_project_id) {
+                    insert_folder_into_project(target_proj, target_folder_id, moved);
+                }
+                self.commit_git_change(&format!("Move folder: {moved_name}"));
+
+                for tab in &self.tabs {
+                    match tab {
+                        WorkbenchTab::Request(view) => {
+                            let req_id = view.read(cx).request_id().to_string();
+                            if let Some((_, new_fp)) =
+                                request_paths.iter().find(|(id, _)| id == &req_id)
+                            {
+                                let pid = target_project_id.to_string();
+                                let fp = new_fp.clone();
+                                view.update(cx, |v, _| v.set_location(pid, fp));
+                            }
+                        }
+                        WorkbenchTab::Container(view) => {
+                            let key = view.read(cx).tab_key();
+                            if let Some(fid) = key.strip_prefix("fld:")
+                                && let Some((_, new_mp)) =
+                                    folder_paths.iter().find(|(id, _)| id == fid)
+                            {
+                                let pid = target_project_id.to_string();
+                                let mp = new_mp.clone();
+                                view.update(cx, |v, _| v.set_folder_location(pid, mp));
+                            }
+                        }
+                        WorkbenchTab::Package(_) => {}
+                    }
+                }
+
+                self.sync_sidebars(None, cx);
+                self.reveal_and_select_in_explorers(&format!("fld:{folder_id}"), cx);
+                self.sync_all_tabs(window, cx);
+                window.push_notification(format!("Moved folder \"{moved_name}\"."), cx);
+                cx.notify();
+            }
+            Err(err) => {
+                if let Some(source_proj) = self.workspace.find_project_mut(source_project_id) {
+                    insert_folder_into_project(source_proj, original_parent_id.as_deref(), removed);
+                }
+                window.push_notification(format!("Failed moving folder: {err}"), cx);
             }
         }
     }
@@ -7336,9 +7505,15 @@ impl TestrixApp {
                     .unwrap_or(0)
                     .min(app_read.tabs.len() - 1);
                 let has_others = app_read.tabs.len() > 1;
+                let has_left = target_ix > 0;
+                let has_right = target_ix + 1 < app_read.tabs.len();
+                let has_unmodified = app_read.tabs.iter().any(|t| !t.is_dirty(cx));
 
                 let app_close = app_entity.clone();
                 let app_others = app_entity.clone();
+                let app_left = app_entity.clone();
+                let app_right = app_entity.clone();
+                let app_unmodified = app_entity.clone();
                 let app_all = app_entity.clone();
 
                 menu.item(PopupMenuItem::new(crate::i18n::t("close_current_tab")).on_click(
@@ -7357,6 +7532,39 @@ impl TestrixApp {
                         },
                     ))
                 })
+                .when(has_left, |m| {
+                    m.item(
+                        PopupMenuItem::new(crate::i18n::t("close_tabs_to_left")).on_click(
+                            move |_, window, cx| {
+                                app_left.update(cx, |this, cx| {
+                                    this.close_tabs_to_left(target_ix, window, cx);
+                                });
+                            },
+                        ),
+                    )
+                })
+                .when(has_right, |m| {
+                    m.item(
+                        PopupMenuItem::new(crate::i18n::t("close_tabs_to_right")).on_click(
+                            move |_, window, cx| {
+                                app_right.update(cx, |this, cx| {
+                                    this.close_tabs_to_right(target_ix, window, cx);
+                                });
+                            },
+                        ),
+                    )
+                })
+                .when(has_unmodified, |m| {
+                    m.item(
+                        PopupMenuItem::new(crate::i18n::t("close_unmodified_tabs")).on_click(
+                            move |_, window, cx| {
+                                app_unmodified.update(cx, |this, cx| {
+                                    this.close_unmodified_tabs(window, cx);
+                                });
+                            },
+                        ),
+                    )
+                })
                 .separator()
                 .item(PopupMenuItem::new(crate::i18n::t("close_all_tabs")).on_click(
                     move |_, window, cx| {
@@ -7369,7 +7577,7 @@ impl TestrixApp {
             .child(
                 TabBar::new("workbench-tabs")
                     .w_full()
-                    .folder()
+                    .underline()
                     .small()
                     .menu(true)
                     .max_width(px(220.))
@@ -7426,13 +7634,31 @@ impl TestrixApp {
                         Tab::new()
                             .px_2()
                             .prefix(prefix)
-                            .label(label)
+                            .label(label.clone())
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, _, _, _| {
                                     this.context_tab_ix = Some(ix);
                                 }),
                             )
+                            .on_drag(
+                                DraggedWorkbenchTab {
+                                    from_ix: ix,
+                                    title: label,
+                                },
+                                |drag, _, _, cx| cx.new(|_| DragPreview(drag.title.clone())),
+                            )
+                            .drag_over::<DraggedWorkbenchTab>(|style, _, _, cx| {
+                                style
+                                    .bg(cx.theme().accent.opacity(0.45))
+                                    .border_l_2()
+                                    .border_color(cx.theme().primary)
+                            })
+                            .on_drop(cx.listener(
+                                move |this, drag: &DraggedWorkbenchTab, _, cx| {
+                                    this.reorder_tab(drag.from_ix, ix, cx);
+                                },
+                            ))
                             .suffix(
                                 Button::new(SharedString::from(format!("close-tab-{key}")))
                                     .ghost()
@@ -7586,6 +7812,87 @@ fn find_folder_dir_in_folders(folders: &[FolderNode], folder_id: &str) -> Option
         }
     }
     None
+}
+
+fn take_folder_from_folders(
+    folders: &mut Vec<FolderNode>,
+    parent_id: Option<&str>,
+    folder_id: &str,
+) -> Option<(Option<String>, FolderNode)> {
+    if let Some(pos) = folders.iter().position(|f| f.doc.id == folder_id) {
+        return Some((parent_id.map(str::to_string), folders.remove(pos)));
+    }
+    for f in folders.iter_mut() {
+        let fid = f.doc.id.clone();
+        if let Some(found) = take_folder_from_folders(&mut f.folders, Some(&fid), folder_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn take_folder_from_project(
+    proj: &mut ProjectNode,
+    folder_id: &str,
+) -> Option<(Option<String>, FolderNode)> {
+    take_folder_from_folders(&mut proj.folders, None, folder_id)
+}
+
+fn sort_folders(folders: &mut [FolderNode]) {
+    folders.sort_by(|a, b| {
+        a.doc
+            .order
+            .cmp(&b.doc.order)
+            .then_with(|| a.doc.name.to_lowercase().cmp(&b.doc.name.to_lowercase()))
+    });
+}
+
+fn insert_folder_into_folders(
+    folders: &mut [FolderNode],
+    target_folder_id: &str,
+    mut folder: FolderNode,
+) -> Result<(), FolderNode> {
+    for f in folders {
+        if f.doc.id == target_folder_id {
+            f.folders.push(folder);
+            sort_folders(&mut f.folders);
+            return Ok(());
+        }
+        match insert_folder_into_folders(&mut f.folders, target_folder_id, folder) {
+            Ok(()) => return Ok(()),
+            Err(returned) => folder = returned,
+        }
+    }
+    Err(folder)
+}
+
+fn insert_folder_into_project(
+    proj: &mut ProjectNode,
+    target_folder_id: Option<&str>,
+    mut folder: FolderNode,
+) {
+    if let Some(fid) = target_folder_id {
+        match insert_folder_into_folders(&mut proj.folders, fid, folder) {
+            Ok(()) => return,
+            Err(returned) => folder = returned,
+        }
+    }
+    proj.folders.push(folder);
+    sort_folders(&mut proj.folders);
+}
+
+fn collect_folder_subtree_paths(
+    folder: &FolderNode,
+    folder_paths: &mut Vec<(String, PathBuf)>,
+    request_paths: &mut Vec<(String, PathBuf)>,
+) {
+    folder_paths.push((folder.doc.id.clone(), folder.manifest_path.clone()));
+    for req in &folder.requests {
+        request_paths.push((req.doc.id.clone(), req.file_path.clone()));
+    }
+    for sub in &folder.folders {
+        collect_folder_subtree_paths(sub, folder_paths, request_paths);
+    }
 }
 
 fn take_request_from_folders(
@@ -8100,9 +8407,44 @@ fn share_file_from_disk(
     })
 }
 
+fn compute_reordered_active_index(
+    active: Option<usize>,
+    from_ix: usize,
+    to_ix: usize,
+) -> Option<usize> {
+    active.map(|active_ix| {
+        if active_ix == from_ix {
+            to_ix
+        } else if from_ix < active_ix && active_ix <= to_ix {
+            active_ix - 1
+        } else if to_ix <= active_ix && active_ix < from_ix {
+            active_ix + 1
+        } else {
+            active_ix
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reorders_active_tab_index_across_forward_and_backward_moves() {
+        // Forward move: 0 -> 2 on [A, B, C, D] => [B, C, A, D]
+        assert_eq!(compute_reordered_active_index(Some(0), 0, 2), Some(2));
+        assert_eq!(compute_reordered_active_index(Some(1), 0, 2), Some(0));
+        assert_eq!(compute_reordered_active_index(Some(2), 0, 2), Some(1));
+        assert_eq!(compute_reordered_active_index(Some(3), 0, 2), Some(3));
+
+        // Backward move: 3 -> 1 on [A, B, C, D] => [A, D, B, C]
+        assert_eq!(compute_reordered_active_index(Some(3), 3, 1), Some(1));
+        assert_eq!(compute_reordered_active_index(Some(0), 3, 1), Some(0));
+        assert_eq!(compute_reordered_active_index(Some(1), 3, 1), Some(2));
+        assert_eq!(compute_reordered_active_index(Some(2), 3, 1), Some(3));
+
+        assert_eq!(compute_reordered_active_index(None, 0, 2), None);
+    }
 
     #[test]
     fn replaces_matching_base_url_prefix_and_preserves_other_variables() {

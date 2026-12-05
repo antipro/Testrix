@@ -2444,6 +2444,63 @@ impl RequestTabView {
         }
     }
 
+    fn default_response_save_dir(&self) -> PathBuf {
+        let home_dir = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        if let Some(ref home) = home_dir {
+            let downloads = home.join("Downloads");
+            if downloads.is_dir() {
+                return downloads;
+            }
+            if home.is_dir() {
+                return home.clone();
+            }
+        }
+        if let Some(parent) = self.file_path.parent()
+            && parent.is_dir()
+        {
+            return parent.to_path_buf();
+        }
+        PathBuf::from(".")
+    }
+
+    fn save_current_response_to_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let RequestExecutionState::Completed(snapshot) = &self.execution else {
+            return;
+        };
+        let req_name = self.name_input.read(cx).value().to_string();
+        let req_name = if req_name.trim().is_empty() {
+            self.saved_doc.name.as_str()
+        } else {
+            req_name.as_str()
+        };
+        let suggested = suggest_response_filename(snapshot, req_name);
+        let dir = self.default_response_save_dir();
+        let bytes = response_bytes_to_save(snapshot);
+        let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
+
+        cx.spawn_in(window, async move |_, window| {
+            let path = prompt.await.ok()?.ok()??;
+            let result = std::fs::write(&path, &bytes)
+                .map_err(|err| format!("Failed writing {}: {err}", path.display()));
+            window
+                .update(|window, cx| match result {
+                    Ok(()) => {
+                        window.push_notification(
+                            format!("Saved response to {}.", path.display()),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        window.push_notification(err, cx);
+                    }
+                })
+                .ok()
+        })
+        .detach();
+    }
+
     fn extract_meta_from_example(
         &mut self,
         example_id: &str,
@@ -2721,6 +2778,18 @@ impl RequestTabView {
                                         .label("Save as Example")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_current_response_as_example(window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "save-resp-file-{id_base}"
+                                        )))
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(LucideIcon::Download))
+                                        .label("Save as File")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_current_response_to_file(window, cx);
                                         })),
                                     )
                                     .child(
@@ -3884,6 +3953,129 @@ fn merge_path_param_rows(url: &str, existing: &[KeyValueRow]) -> Vec<KeyValueRow
     merged
 }
 
+fn response_bytes_to_save(snapshot: &HttpResponseSnapshot) -> Vec<u8> {
+    if !snapshot.body_bytes.is_empty() {
+        snapshot.body_bytes.clone()
+    } else if !snapshot.body_text.is_empty() {
+        snapshot.body_text.as_bytes().to_vec()
+    } else {
+        snapshot.pretty_body.as_bytes().to_vec()
+    }
+}
+
+fn extract_content_disposition_filename(headers: &[testrix_core::ResponseHeader]) -> Option<String> {
+    let header = headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-disposition"))?;
+    let mut fallback_filename = None;
+    for part in header.value.split(';') {
+        let trimmed = part.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("filename*=") {
+            let raw_val = &trimmed[trimmed.len() - rest.len()..];
+            let encoded = raw_val
+                .split("''")
+                .nth(1)
+                .unwrap_or(raw_val)
+                .trim_matches('"');
+            if let Some(clean) = sanitize_filename_only(encoded) {
+                return Some(clean);
+            }
+        } else if let Some(rest) = lower.strip_prefix("filename=") {
+            let raw_val = trimmed[trimmed.len() - rest.len()..].trim().trim_matches('"');
+            if let Some(clean) = sanitize_filename_only(raw_val) {
+                fallback_filename = Some(clean);
+            }
+        }
+    }
+    fallback_filename
+}
+
+fn sanitize_filename_only(raw: &str) -> Option<String> {
+    let name = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .replace('\0', "");
+    if name.is_empty() || name == "." || name == ".." {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn extension_for_content_type(content_type: Option<&str>, is_utf8: bool) -> &'static str {
+    let mime = content_type
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if mime == "application/json" || mime.ends_with("+json") {
+        "json"
+    } else if mime == "text/html" || mime == "application/xhtml+xml" {
+        "html"
+    } else if mime == "application/xml" || mime == "text/xml" || mime.ends_with("+xml") {
+        "xml"
+    } else if mime == "text/yaml"
+        || mime == "application/yaml"
+        || mime == "application/x-yaml"
+        || mime == "text/x-yaml"
+    {
+        "yaml"
+    } else if mime == "text/csv" {
+        "csv"
+    } else if mime == "text/markdown" {
+        "md"
+    } else if mime == "application/javascript" || mime == "text/javascript" {
+        "js"
+    } else if mime == "text/css" {
+        "css"
+    } else if mime == "image/png" {
+        "png"
+    } else if mime == "image/jpeg" {
+        "jpg"
+    } else if mime == "image/gif" {
+        "gif"
+    } else if mime == "image/webp" {
+        "webp"
+    } else if mime == "application/pdf" {
+        "pdf"
+    } else if mime == "application/zip" {
+        "zip"
+    } else if mime == "application/octet-stream" {
+        "bin"
+    } else if mime.starts_with("text/") || is_utf8 {
+        "txt"
+    } else {
+        "bin"
+    }
+}
+
+fn suggest_response_filename(snapshot: &HttpResponseSnapshot, request_name: &str) -> String {
+    if let Some(name) = extract_content_disposition_filename(&snapshot.headers) {
+        return name;
+    }
+    let sanitized: String = request_name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = sanitized.trim_matches('-');
+    let base = if base.is_empty() { "response" } else { base };
+    let is_utf8 =
+        snapshot.body_bytes.is_empty() || std::str::from_utf8(&snapshot.body_bytes).is_ok();
+    let ext = extension_for_content_type(snapshot.content_type.as_deref(), is_utf8);
+    format!("{base}.{ext}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3915,5 +4107,89 @@ mod tests {
             combine_url_prefix("{{base_url}}", "delete"),
             "{{base_url}}/delete"
         );
+    }
+
+    fn sample_snapshot(
+        content_type: Option<&str>,
+        headers: Vec<testrix_core::ResponseHeader>,
+        body_bytes: Vec<u8>,
+        body_text: &str,
+    ) -> HttpResponseSnapshot {
+        HttpResponseSnapshot {
+            status_code: 200,
+            reason: "OK".to_string(),
+            http_version: "HTTP/1.1".to_string(),
+            duration_ms: 12,
+            size_bytes: body_bytes.len(),
+            headers,
+            body_bytes,
+            body_text: body_text.to_string(),
+            pretty_body: body_text.to_string(),
+            content_type: content_type.map(str::to_string),
+            sent_request: testrix_core::SentRequestSnapshot {
+                method: HttpMethod::Get,
+                url: "https://example.com".to_string(),
+                headers: Vec::new(),
+                body_preview: String::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn suggests_response_filename_from_content_disposition_or_content_type() {
+        let with_cd = sample_snapshot(
+            Some("application/pdf"),
+            vec![testrix_core::ResponseHeader {
+                name: "Content-Disposition".to_string(),
+                value: "attachment; filename=\"../invoice.pdf\"".to_string(),
+            }],
+            vec![1, 2, 3],
+            "",
+        );
+        assert_eq!(
+            suggest_response_filename(&with_cd, "Get Invoice"),
+            "invoice.pdf"
+        );
+
+        let json_snap = sample_snapshot(
+            Some("application/json; charset=utf-8"),
+            Vec::new(),
+            br#"{"ok":true}"#.to_vec(),
+            r#"{"ok":true}"#,
+        );
+        assert_eq!(
+            suggest_response_filename(&json_snap, "List Users"),
+            "List-Users.json"
+        );
+
+        let binary_snap = sample_snapshot(
+            None,
+            Vec::new(),
+            vec![0xff, 0x00, 0xfe],
+            "",
+        );
+        assert_eq!(suggest_response_filename(&binary_snap, "   "), "response.bin");
+    }
+
+    #[test]
+    fn prefers_raw_body_bytes_when_saving_response() {
+        let snap_with_bytes = sample_snapshot(
+            Some("application/octet-stream"),
+            Vec::new(),
+            vec![0x89, 0x50, 0x4e, 0x47],
+            "fallback",
+        );
+        assert_eq!(
+            response_bytes_to_save(&snap_with_bytes),
+            vec![0x89, 0x50, 0x4e, 0x47]
+        );
+
+        let snap_without_bytes = sample_snapshot(
+            Some("text/plain"),
+            Vec::new(),
+            Vec::new(),
+            "hello",
+        );
+        assert_eq!(response_bytes_to_save(&snap_without_bytes), b"hello");
     }
 }

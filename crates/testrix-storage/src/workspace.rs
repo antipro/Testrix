@@ -1030,6 +1030,45 @@ pub fn move_request(
     })
 }
 
+/// Moves a folder directory (and all nested folders/requests) under `target_parent_dir`.
+pub fn move_folder(
+    folder: &FolderNode,
+    target_parent_dir: &Path,
+) -> Result<FolderNode, StorageError> {
+    if folder.dir_path.parent() == Some(target_parent_dir) {
+        return Ok(folder.clone());
+    }
+    if target_parent_dir == folder.dir_path || target_parent_dir.starts_with(&folder.dir_path) {
+        return Err(StorageError::InvalidPath {
+            path: target_parent_dir.to_path_buf(),
+            reason: "cannot move a folder into itself or one of its subfolders".to_string(),
+        });
+    }
+    let dest_dir = unique_dir_path(target_parent_dir, &folder.doc.name);
+    std::fs::rename(&folder.dir_path, &dest_dir).map_err(|source| StorageError::Io {
+        path: dest_dir.clone(),
+        source,
+    })?;
+    let mut moved = folder.clone();
+    rebase_folder_paths(&mut moved, dest_dir);
+    Ok(moved)
+}
+
+fn rebase_folder_paths(folder: &mut FolderNode, new_dir: PathBuf) {
+    folder.dir_path = new_dir.clone();
+    folder.manifest_path = new_dir.join(FOLDER_MANIFEST_FILE);
+    for req in &mut folder.requests {
+        if let Some(file_name) = req.file_path.file_name() {
+            req.file_path = new_dir.join(file_name);
+        }
+    }
+    for sub in &mut folder.folders {
+        if let Some(sub_name) = sub.dir_path.file_name() {
+            rebase_folder_paths(sub, new_dir.join(sub_name));
+        }
+    }
+}
+
 /// Removes an HTTP request YAML file from disk.
 pub fn delete_request(file_path: &Path) -> Result<(), StorageError> {
     if file_path.exists() {

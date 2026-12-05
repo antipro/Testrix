@@ -545,6 +545,16 @@ impl ContainerTabView {
         &self.project_id
     }
 
+    pub(crate) fn set_folder_location(&mut self, project_id: String, manifest_path: PathBuf) {
+        self.project_id = project_id;
+        if let ContainerKind::Folder {
+            manifest_path: mp, ..
+        } = &mut self.kind
+        {
+            *mp = manifest_path;
+        }
+    }
+
     pub(crate) fn tab_key(&self) -> String {
         match &self.kind {
             ContainerKind::Project { .. } => format!("proj:{}", self.project_id),

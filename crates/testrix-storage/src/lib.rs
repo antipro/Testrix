@@ -25,7 +25,8 @@ pub use workspace::{
     load_project,
     load_request_response, load_workspace, load_workspace_environments,
     load_workspace_explorer_state, load_workspace_history, load_workspace_sets,
-    load_workspace_sidebar_panes, load_workspace_tabs, merge_environments_into_dir, move_request, save_config_appearance,
+    load_workspace_sidebar_panes, load_workspace_tabs, merge_environments_into_dir, move_folder,
+    move_request, save_config_appearance,
     save_config_appearance_at, save_config_key_bindings, save_config_key_bindings_at,
     save_config_preferences, save_config_preferences_at, save_config_share_settings,
     save_config_share_settings_at, save_config_shared_projects, save_config_shared_projects_at,
@@ -274,6 +275,35 @@ mod tests {
         assert!(reloaded_a.requests.is_empty());
         assert_eq!(reloaded_b.requests.len(), 1);
         assert_eq!(reloaded_b.requests[0].doc.id, req.doc.id);
+    }
+
+    #[test]
+    fn moves_folder_across_projects_and_rejects_self_descendant() {
+        let dir = TempDir::new().unwrap();
+        let proj_a = create_project(dir.path(), "Project A", "https://a.example.com").unwrap();
+        let proj_b = create_project(dir.path(), "Project B", "https://b.example.com").unwrap();
+        let mut folder = create_folder(&proj_a.root_dir, "Auth", 0).unwrap();
+        let sub = create_folder(&folder.dir_path, "OAuth", 0).unwrap();
+        let req = create_request(&sub.dir_path, "Token", HttpMethod::Post, "/token").unwrap();
+        let mut sub_with_req = sub;
+        sub_with_req.requests.push(req);
+        folder.folders.push(sub_with_req);
+
+        // Moving into self or descendant must fail.
+        assert!(move_folder(&folder, &folder.dir_path).is_err());
+        assert!(move_folder(&folder, &folder.folders[0].dir_path).is_err());
+
+        // Moving into Project B succeeds and rebases nested paths.
+        let moved = move_folder(&folder, &proj_b.root_dir).unwrap();
+        assert!(!folder.dir_path.exists());
+        assert!(moved.dir_path.exists());
+        assert!(moved.folders[0].requests[0].file_path.exists());
+
+        let reloaded_b = load_project(&proj_b.root_dir).unwrap();
+        assert_eq!(reloaded_b.folders.len(), 1);
+        assert_eq!(reloaded_b.folders[0].doc.id, folder.doc.id);
+        assert_eq!(reloaded_b.folders[0].folders.len(), 1);
+        assert_eq!(reloaded_b.folders[0].folders[0].requests.len(), 1);
     }
 
     #[test]

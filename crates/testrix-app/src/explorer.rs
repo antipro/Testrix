@@ -65,6 +65,12 @@ pub(crate) enum ExplorerEvent {
         target_project_id: String,
         target_folder_id: Option<String>,
     },
+    MoveFolder {
+        source_project_id: String,
+        folder_id: String,
+        target_project_id: String,
+        target_folder_id: Option<String>,
+    },
     CreateRequestFromDoc {
         target_project_id: String,
         target_folder_id: Option<String>,
@@ -90,6 +96,13 @@ pub(crate) struct DraggedRequest {
     pub method: HttpMethod,
     pub url: String,
     pub snapshot_doc: Option<HttpRequestDoc>,
+}
+
+#[derive(Clone)]
+pub(crate) struct DraggedFolder {
+    pub project_id: String,
+    pub folder_id: String,
+    pub name: String,
 }
 
 pub(crate) struct DragPreview(pub String);
@@ -728,6 +741,9 @@ fn render_tree_row(
         ),
         Some(NodeMeta::Project { project_id, .. }) => {
             let target_tree_id = format!("proj:{project_id}");
+            let target_tid_fld = target_tree_id.clone();
+            let target_pid_fld = project_id.clone();
+            let view_drop_fld = view_drop.clone();
             item.drag_over::<DraggedRequest>(|style, _, _, cx| {
                 style
                     .bg(cx.theme().accent)
@@ -745,14 +761,49 @@ fn render_tree_row(
                     emit_drop_into_explorer(drag, target_pid, None, cx);
                 });
             })
+            .drag_over::<DraggedFolder>(|style, _, _, cx| {
+                style
+                    .bg(cx.theme().accent)
+                    .border_1()
+                    .border_color(cx.theme().primary)
+            })
+            .on_drop(move |drag: &DraggedFolder, _, cx| {
+                let target_tid = target_tid_fld.clone();
+                let target_pid = target_pid_fld.clone();
+                view_drop_fld.update(cx, |panel, cx| {
+                    panel.expanded_ids.insert(target_tid);
+                    cx.emit(ExplorerEvent::ExpandedStateChanged(
+                        panel.sorted_expanded_ids(),
+                    ));
+                    cx.emit(ExplorerEvent::MoveFolder {
+                        source_project_id: drag.project_id.clone(),
+                        folder_id: drag.folder_id.clone(),
+                        target_project_id: target_pid,
+                        target_folder_id: None,
+                    });
+                });
+            })
         }
         Some(NodeMeta::Folder {
             project_id,
             folder_id,
+            name,
             ..
         }) => {
             let target_tree_id = format!("fld:{folder_id}");
-            item.drag_over::<DraggedRequest>(|style, _, _, cx| {
+            let target_tid_fld = target_tree_id.clone();
+            let target_pid_fld = project_id.clone();
+            let target_fid_fld = folder_id.clone();
+            let view_drop_fld = view_drop.clone();
+            item.on_drag(
+                DraggedFolder {
+                    project_id: project_id.clone(),
+                    folder_id: folder_id.clone(),
+                    name,
+                },
+                |drag, _, _, cx| cx.new(|_| DragPreview(drag.name.clone())),
+            )
+            .drag_over::<DraggedRequest>(|style, _, _, cx| {
                 style
                     .bg(cx.theme().accent)
                     .border_1()
@@ -768,6 +819,32 @@ fn render_tree_row(
                         panel.sorted_expanded_ids(),
                     ));
                     emit_drop_into_explorer(drag, target_pid, Some(target_fid), cx);
+                });
+            })
+            .drag_over::<DraggedFolder>(|style, _, _, cx| {
+                style
+                    .bg(cx.theme().accent)
+                    .border_1()
+                    .border_color(cx.theme().primary)
+            })
+            .on_drop(move |drag: &DraggedFolder, _, cx| {
+                if drag.folder_id == target_fid_fld {
+                    return;
+                }
+                let target_tid = target_tid_fld.clone();
+                let target_pid = target_pid_fld.clone();
+                let target_fid = target_fid_fld.clone();
+                view_drop_fld.update(cx, |panel, cx| {
+                    panel.expanded_ids.insert(target_tid);
+                    cx.emit(ExplorerEvent::ExpandedStateChanged(
+                        panel.sorted_expanded_ids(),
+                    ));
+                    cx.emit(ExplorerEvent::MoveFolder {
+                        source_project_id: drag.project_id.clone(),
+                        folder_id: drag.folder_id.clone(),
+                        target_project_id: target_pid,
+                        target_folder_id: Some(target_fid),
+                    });
                 });
             })
         }
