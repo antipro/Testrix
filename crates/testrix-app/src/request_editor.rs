@@ -751,6 +751,16 @@ impl RequestTabView {
         self.ephemeral = false;
     }
 
+    pub(crate) fn set_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.saved_doc.name = name.to_string();
+        if !self.dirty {
+            self.name_input.update(cx, |input, cx| {
+                input.set_value(name.to_string(), window, cx);
+            });
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_ephemeral(&mut self, ephemeral: bool) {
         self.ephemeral = ephemeral;
         if ephemeral {

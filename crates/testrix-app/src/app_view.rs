@@ -965,6 +965,9 @@ impl TestrixApp {
             ExplorerEvent::DeleteProject { project_id } => {
                 self.confirm_delete_project(project_id, window, cx)
             }
+            ExplorerEvent::RenameNode { node, new_name } => {
+                self.rename_explorer_node(node, &new_name, window, cx)
+            }
             ExplorerEvent::ImportOpenApi => self.prompt_import_openapi(window, cx),
             ExplorerEvent::ImportPostmanZip => self.prompt_import_postman_zip(window, cx),
             ExplorerEvent::ImportApifox => self.prompt_import_apifox(window, cx),
@@ -3571,6 +3574,99 @@ impl TestrixApp {
                 window.push_notification(format!("Failed moving request: {err}"), cx);
             }
         }
+    }
+
+    fn rename_explorer_node(
+        &mut self,
+        node: ExplorerNode,
+        new_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        match node {
+            ExplorerNode::Project { project_id } => {
+                let Some(proj) = self.workspace.find_project_mut(&project_id) else {
+                    return;
+                };
+                if proj.doc.name == trimmed {
+                    return;
+                }
+                proj.doc.name = trimmed.clone();
+                if let Err(err) = save_project(proj) {
+                    window.push_notification(format!("Failed renaming project: {err}"), cx);
+                    return;
+                }
+                self.commit_git_change(&format!("Rename project: {trimmed}"));
+                for tab in &self.tabs {
+                    if let WorkbenchTab::Container(view) = tab
+                        && view.read(cx).tab_key() == format!("proj:{project_id}")
+                    {
+                        view.update(cx, |v, cx| v.set_name(&trimmed, window, cx));
+                    }
+                }
+            }
+            ExplorerNode::Folder {
+                project_id,
+                folder_id,
+            } => {
+                let Some(proj) = self.workspace.find_project_mut(&project_id) else {
+                    return;
+                };
+                let Some(folder) = find_folder_in_folders_mut(&mut proj.folders, &folder_id) else {
+                    return;
+                };
+                if folder.doc.name == trimmed {
+                    return;
+                }
+                folder.doc.name = trimmed.clone();
+                if let Err(err) = save_folder(folder) {
+                    window.push_notification(format!("Failed renaming folder: {err}"), cx);
+                    return;
+                }
+                self.commit_git_change(&format!("Rename folder: {trimmed}"));
+                for tab in &self.tabs {
+                    if let WorkbenchTab::Container(view) = tab
+                        && view.read(cx).tab_key() == format!("fld:{folder_id}")
+                    {
+                        view.update(cx, |v, cx| v.set_name(&trimmed, window, cx));
+                    }
+                }
+            }
+            ExplorerNode::Request {
+                project_id,
+                request_id,
+            } => {
+                let Some(proj) = self.workspace.find_project_mut(&project_id) else {
+                    return;
+                };
+                let Some(req) = find_request_in_project_mut(proj, &request_id) else {
+                    return;
+                };
+                if req.doc.name == trimmed {
+                    return;
+                }
+                req.doc.name = trimmed.clone();
+                if let Err(err) = save_request(req) {
+                    window.push_notification(format!("Failed renaming request: {err}"), cx);
+                    return;
+                }
+                self.commit_git_change(&format!("Rename request: {trimmed}"));
+                for tab in &self.tabs {
+                    if let WorkbenchTab::Request(view) = tab
+                        && view.read(cx).request_id() == request_id
+                    {
+                        view.update(cx, |v, cx| v.set_name(&trimmed, window, cx));
+                    }
+                }
+            }
+        }
+        self.sync_sidebars(None, cx);
+        self.sync_all_tabs(window, cx);
+        cx.notify();
     }
 
     fn move_folder_node(
@@ -7812,6 +7908,46 @@ fn find_folder_dir_in_folders(folders: &[FolderNode], folder_id: &str) -> Option
         }
     }
     None
+}
+
+fn find_folder_in_folders_mut<'a>(
+    folders: &'a mut [FolderNode],
+    folder_id: &str,
+) -> Option<&'a mut FolderNode> {
+    for f in folders {
+        if f.doc.id == folder_id {
+            return Some(f);
+        }
+        if let Some(found) = find_folder_in_folders_mut(&mut f.folders, folder_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_request_in_folders_mut<'a>(
+    folders: &'a mut [FolderNode],
+    request_id: &str,
+) -> Option<&'a mut testrix_core::RequestNode> {
+    for f in folders {
+        if let Some(req) = f.requests.iter_mut().find(|r| r.doc.id == request_id) {
+            return Some(req);
+        }
+        if let Some(found) = find_request_in_folders_mut(&mut f.folders, request_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_request_in_project_mut<'a>(
+    proj: &'a mut ProjectNode,
+    request_id: &str,
+) -> Option<&'a mut testrix_core::RequestNode> {
+    if let Some(req) = proj.requests.iter_mut().find(|r| r.doc.id == request_id) {
+        return Some(req);
+    }
+    find_request_in_folders_mut(&mut proj.folders, request_id)
 }
 
 fn take_folder_from_folders(

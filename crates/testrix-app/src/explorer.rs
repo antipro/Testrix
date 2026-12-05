@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window,
+    KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
     assets::IconName as LucideIcon,
     component::{
         ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
@@ -52,6 +52,10 @@ pub(crate) enum ExplorerEvent {
     },
     DeleteProject {
         project_id: String,
+    },
+    RenameNode {
+        node: ExplorerNode,
+        new_name: String,
     },
     ImportOpenApi,
     ImportPostmanZip,
@@ -151,6 +155,8 @@ enum NodeMeta {
 /// Right-hand Project and HTTP Request Explorer with live quick search.
 pub(crate) struct ExplorerPanel {
     search_input: Entity<InputState>,
+    rename_input: Entity<InputState>,
+    renaming_node: Option<ExplorerNode>,
     tree_state: Entity<TreeState>,
     search_query: String,
     expanded_ids: HashSet<String>,
@@ -167,12 +173,22 @@ impl ExplorerPanel {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Quick search requests, URLs, methods…")
         });
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
         let tree_state = cx.new(|cx| TreeState::new(cx));
 
         let search_sub = cx.subscribe(&search_input, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.search_query = state.read(cx).value().to_string();
                 this.rebuild_tree(cx);
+            }
+        });
+
+        let rename_sub = cx.subscribe_in(&rename_input, window, |this, _, event: &InputEvent, _, cx| {
+            match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.commit_inline_rename(cx);
+                }
+                _ => {}
             }
         });
 
@@ -193,13 +209,48 @@ impl ExplorerPanel {
 
         Self {
             search_input,
+            rename_input,
+            renaming_node: None,
             tree_state,
             search_query: String::new(),
             expanded_ids: HashSet::new(),
             meta: HashMap::new(),
             dirty_keys: HashSet::new(),
             workspace_snapshot: WorkspaceTree::default(),
-            _subscriptions: vec![search_sub, tree_sub],
+            _subscriptions: vec![search_sub, rename_sub, tree_sub],
+        }
+    }
+
+    fn start_inline_rename(
+        &mut self,
+        node: ExplorerNode,
+        current_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.renaming_node = Some(node);
+        let value = current_name.to_string();
+        self.rename_input.update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn commit_inline_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.renaming_node.take() else {
+            return;
+        };
+        let new_name = self.rename_input.read(cx).value().trim().to_string();
+        if !new_name.is_empty() {
+            cx.emit(ExplorerEvent::RenameNode { node, new_name });
+        }
+        cx.notify();
+    }
+
+    fn cancel_inline_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming_node.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -467,6 +518,37 @@ fn render_tree_row(
     let indent = px(12.) * depth as f32 + px(6.);
     let row_id = SharedString::from(format!("tree-row-{tree_id}"));
     let drag_meta = meta.clone();
+    let (renaming_matches, rename_input) = {
+        let panel = view.read(cx);
+        let matches = match (&panel.renaming_node, &meta) {
+            (Some(ExplorerNode::Project { project_id: r_pid }), Some(NodeMeta::Project { project_id, .. })) => {
+                r_pid == project_id
+            }
+            (Some(ExplorerNode::Folder { folder_id: r_fid, .. }), Some(NodeMeta::Folder { folder_id, .. })) => {
+                r_fid == folder_id
+            }
+            (Some(ExplorerNode::Request { request_id: r_rid, .. }), Some(NodeMeta::Request { request_id, .. })) => {
+                r_rid == request_id
+            }
+            _ => false,
+        };
+        (matches, panel.rename_input.clone())
+    };
+    let render_inline_rename = |view: &Entity<ExplorerPanel>, input: &Entity<InputState>| {
+        let view_esc = view.clone();
+        div()
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    view_esc.update(cx, |panel, cx| panel.cancel_inline_rename(cx));
+                }
+            })
+            .child(Input::new(input).xsmall().cleanable(false))
+            .into_any_element()
+    };
 
     let (a11y_label, content, click_action) = match meta {
         Some(NodeMeta::Project {
@@ -511,15 +593,18 @@ fn render_tree_row(
                         .small()
                         .text_color(cx.theme().primary),
                 )
-                .child(
+                .child(if renaming_matches {
+                    render_inline_rename(view, &rename_input)
+                } else {
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_xs()
                         .font_semibold()
-                        .child(name.clone()),
-                )
+                        .child(name.clone())
+                        .into_any_element()
+                })
                 .when(has_auth, |r| {
                     r.child(
                         Icon::new(LucideIcon::ShieldCheck)
@@ -614,15 +699,18 @@ fn render_tree_row(
                 } else {
                     cx.theme().muted_foreground
                 }))
-                .child(
+                .child(if renaming_matches {
+                    render_inline_rename(view, &rename_input)
+                } else {
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_xs()
                         .font_medium()
-                        .child(name.clone()),
-                )
+                        .child(name.clone())
+                        .into_any_element()
+                })
                 .when(is_dirty, |r| {
                     r.child(
                         div()
@@ -668,15 +756,18 @@ fn render_tree_row(
                 .items_center()
                 .pl_4()
                 .child(method_badge(method, true))
-                .child(
+                .child(if renaming_matches {
+                    render_inline_rename(view, &rename_input)
+                } else {
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_xs()
                         .when(selected, |d| d.font_medium())
-                        .child(name.clone()),
-                )
+                        .child(name.clone())
+                        .into_any_element()
+                })
                 .when(is_dirty, |r| {
                     r.child(
                         div()
@@ -713,13 +804,20 @@ fn render_tree_row(
         .accessibility_label(a11y_label)
         .selected(selected)
         .child(content)
-        .when_some(click_action, |item, node| {
-            item.on_click(move |_, _, cx| {
-                view_click.update(cx, |_, cx| {
-                    cx.emit(ExplorerEvent::OpenNode(node.clone()));
-                });
-            })
-        });
+        .when_some(
+            if renaming_matches { None } else { click_action },
+            |item, node| {
+                item.on_click(move |_, _, cx| {
+                    view_click.update(cx, |_, cx| {
+                        cx.emit(ExplorerEvent::OpenNode(node.clone()));
+                    });
+                })
+            },
+        );
+
+    if renaming_matches {
+        return item;
+    }
 
     match drag_meta {
         Some(NodeMeta::Request {
@@ -893,16 +991,21 @@ fn build_context_menu(
     };
 
     match meta {
-        NodeMeta::Project { project_id, .. } => {
+        NodeMeta::Project {
+            project_id, name, ..
+        } => {
             let v1 = view.clone();
             let v2 = view.clone();
             let v3 = view.clone();
             let v4 = view.clone();
             let v5 = view.clone();
+            let v_ren = view.clone();
             let v_exp = view.clone();
             let p1 = project_id.clone();
             let p2 = project_id.clone();
             let p3 = project_id.clone();
+            let p_ren = project_id.clone();
+            let n_ren = name;
             let p_exp = project_id.clone();
             let p4 = project_id;
             menu.item(
@@ -913,6 +1016,22 @@ fn build_context_menu(
                             cx.emit(ExplorerEvent::OpenNode(ExplorerNode::Project {
                                 project_id: p3.clone(),
                             }));
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Rename")
+                    .icon(LucideIcon::Pencil)
+                    .on_click(move |_, window, cx| {
+                        let pid = p_ren.clone();
+                        let current = n_ren.clone();
+                        v_ren.update(cx, |panel, cx| {
+                            panel.start_inline_rename(
+                                ExplorerNode::Project { project_id: pid },
+                                &current,
+                                window,
+                                cx,
+                            );
                         });
                     }),
             )
@@ -978,18 +1097,23 @@ fn build_context_menu(
         NodeMeta::Folder {
             project_id,
             folder_id,
+            name,
             ..
         } => {
             let v1 = view.clone();
             let v2 = view.clone();
             let v3 = view.clone();
             let v4 = view.clone();
+            let v_ren = view.clone();
             let p1 = project_id.clone();
             let f1 = folder_id.clone();
             let p2 = project_id.clone();
             let f2 = folder_id.clone();
             let p3 = project_id.clone();
             let f3 = folder_id.clone();
+            let p_ren = project_id.clone();
+            let f_ren = folder_id.clone();
+            let n_ren = name;
             menu.item(
                 PopupMenuItem::new("Properties")
                     .icon(LucideIcon::SlidersHorizontal)
@@ -999,6 +1123,26 @@ fn build_context_menu(
                                 project_id: p3.clone(),
                                 folder_id: f3.clone(),
                             }));
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Rename")
+                    .icon(LucideIcon::Pencil)
+                    .on_click(move |_, window, cx| {
+                        let pid = p_ren.clone();
+                        let fid = f_ren.clone();
+                        let current = n_ren.clone();
+                        v_ren.update(cx, |panel, cx| {
+                            panel.start_inline_rename(
+                                ExplorerNode::Folder {
+                                    project_id: pid,
+                                    folder_id: fid,
+                                },
+                                &current,
+                                window,
+                                cx,
+                            );
                         });
                     }),
             )
@@ -1044,15 +1188,20 @@ fn build_context_menu(
         NodeMeta::Request {
             project_id,
             request_id,
+            name,
             ..
         } => {
             let v1 = view.clone();
             let v2 = view.clone();
             let v3 = view.clone();
+            let v_ren = view.clone();
             let p1 = project_id.clone();
             let r1 = request_id.clone();
             let p2 = project_id.clone();
             let r2 = request_id.clone();
+            let p_ren = project_id.clone();
+            let r_ren = request_id.clone();
+            let n_ren = name;
             menu.item(
                 PopupMenuItem::new("Open")
                     .icon(LucideIcon::FileCode)
@@ -1062,6 +1211,26 @@ fn build_context_menu(
                                 project_id: p1.clone(),
                                 request_id: r1.clone(),
                             }));
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Rename")
+                    .icon(LucideIcon::Pencil)
+                    .on_click(move |_, window, cx| {
+                        let pid = p_ren.clone();
+                        let rid = r_ren.clone();
+                        let current = n_ren.clone();
+                        v_ren.update(cx, |panel, cx| {
+                            panel.start_inline_rename(
+                                ExplorerNode::Request {
+                                    project_id: pid,
+                                    request_id: rid,
+                                },
+                                &current,
+                                window,
+                                cx,
+                            );
                         });
                     }),
             )

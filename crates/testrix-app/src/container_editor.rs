@@ -555,6 +555,24 @@ impl ContainerTabView {
         }
     }
 
+    pub(crate) fn set_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match &mut self.kind {
+            ContainerKind::Project { saved, .. } => {
+                saved.name = name.to_string();
+                self.project_name = name.to_string();
+            }
+            ContainerKind::Folder { saved, .. } => {
+                saved.name = name.to_string();
+            }
+        }
+        if !self.dirty {
+            self.name_input.update(cx, |input, cx| {
+                input.set_value(name.to_string(), window, cx);
+            });
+            cx.notify();
+        }
+    }
+
     pub(crate) fn tab_key(&self) -> String {
         match &self.kind {
             ContainerKind::Project { .. } => format!("proj:{}", self.project_id),
