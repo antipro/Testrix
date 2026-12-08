@@ -4,6 +4,14 @@ All notable changes to Testrix are documented in this file.
 
 ## [Unreleased]
 
+## [v1.4.0] - 2026-12-08
+
+### Added
+- Add tab drag-and-drop reordering, active tab underline indicator, and tab context menu (Close, Close Others, Close All, etc.).
+- Add response **Save as File** action in the request/response editor.
+- Add folder drag-and-drop reordering and moving in the Explorer.
+- Add **Rename** context menu entry and inline rename support for Explorer nodes (projects, folders, and requests).
+
 ## [v1.3.0] - 2026-12-02
 
 ### Fixed
