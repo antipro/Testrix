@@ -979,11 +979,13 @@ impl TestrixApp {
                 request_id,
                 target_project_id,
                 target_folder_id,
+                target_request_id,
             } => self.move_request_node(
                 &source_project_id,
                 &request_id,
                 &target_project_id,
                 target_folder_id.as_deref(),
+                target_request_id.as_deref(),
                 window,
                 cx,
             ),
@@ -3514,15 +3516,20 @@ impl TestrixApp {
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn move_request_node(
         &mut self,
         source_project_id: &str,
         request_id: &str,
         target_project_id: &str,
         target_folder_id: Option<&str>,
+        target_request_id: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target_request_id == Some(request_id) {
+            return;
+        }
         let Some(target_dir) = self.workspace.find_project(target_project_id).and_then(|p| {
             match target_folder_id {
                 Some(fid) => find_folder_dir_in_folders(&p.folders, fid),
@@ -3532,48 +3539,111 @@ impl TestrixApp {
             return;
         };
 
+        // Compute insertion index before removing from the source container so
+        // same-container forward and backward moves land at the expected slot.
+        let Some(insert_ix) = self.workspace.find_project(target_project_id).and_then(|p| {
+            let reqs = container_requests(p, target_folder_id)?;
+            Some(match target_request_id {
+                Some(tid) => reqs
+                    .iter()
+                    .position(|r| r.doc.id == tid)
+                    .unwrap_or(reqs.len()),
+                None => reqs.len(),
+            })
+        }) else {
+            return;
+        };
+
         let Some(source_proj) = self.workspace.find_project_mut(source_project_id) else {
             return;
         };
-        let Some(removed) = take_request_from_project(source_proj, request_id) else {
+        let Some(source_req) = find_request_in_project_mut(source_proj, request_id).cloned() else {
             return;
         };
-        if removed.file_path.parent() == Some(target_dir.as_path()) {
-            insert_request_into_project(source_proj, None, removed);
+
+        let same_container = source_req.file_path.parent() == Some(target_dir.as_path());
+        if same_container && target_request_id.is_none() {
             return;
         }
 
-        match move_request(&removed.file_path, &target_dir, &removed.doc) {
-            Ok(moved) => {
-                let moved_name = moved.doc.name.clone();
-                let new_file_path = moved.file_path.clone();
-                if let Some(target_proj) = self.workspace.find_project_mut(target_project_id) {
-                    insert_request_into_project(target_proj, target_folder_id, moved);
-                }
-                self.commit_git_change(&format!("Move request: {moved_name}"));
-                for tab in &self.tabs {
-                    if let WorkbenchTab::Request(view) = tab
-                        && view.read(cx).request_id() == request_id
-                    {
-                        let pid = target_project_id.to_string();
-                        let fp = new_file_path.clone();
-                        view.update(cx, |v, _| v.set_location(pid, fp));
+        let (moved_node, new_file_path_opt) = if same_container {
+            let Some(source_proj) = self.workspace.find_project_mut(source_project_id) else {
+                return;
+            };
+            let Some(removed) = take_request_from_project(source_proj, request_id) else {
+                return;
+            };
+            (removed, None)
+        } else {
+            match move_request(&source_req.file_path, &target_dir, &source_req.doc) {
+                Ok(moved) => {
+                    if let Some(source_proj) = self.workspace.find_project_mut(source_project_id) {
+                        take_request_from_project(source_proj, request_id);
                     }
+                    let fp = moved.file_path.clone();
+                    (moved, Some(fp))
                 }
-                self.sync_sidebars(None, cx);
-                self.reveal_and_select_in_explorers(&format!("req:{request_id}"), cx);
-                self.sync_all_tabs(window, cx);
-                window.push_notification(format!("Moved \"{moved_name}\"."), cx);
-                cx.notify();
+                Err(err) => {
+                    window.push_notification(format!("Failed moving request: {err}"), cx);
+                    return;
+                }
             }
-            Err(err) => {
-                // Restore into original project on failure.
-                if let Some(source_proj) = self.workspace.find_project_mut(source_project_id) {
-                    insert_request_into_project(source_proj, None, removed);
+        };
+
+        let moved_name = moved_node.doc.name.clone();
+        let mut updated_orders = Vec::new();
+        let mut save_err: Option<String> = None;
+
+        if let Some(target_proj) = self.workspace.find_project_mut(target_project_id)
+            && let Some(reqs) = container_requests_mut(target_proj, target_folder_id)
+        {
+            let changed = insert_and_normalize_request_order(reqs, moved_node, insert_ix);
+            for (ix, req_id, new_order) in changed {
+                if let Err(err) = save_request(&reqs[ix]) {
+                    save_err = Some(err.to_string());
+                } else {
+                    updated_orders.push((req_id, new_order));
                 }
-                window.push_notification(format!("Failed moving request: {err}"), cx);
             }
         }
+
+        if let Some(err) = save_err {
+            window.push_notification(format!("Failed saving request order: {err}"), cx);
+        }
+
+        let commit_msg = if same_container {
+            format!("Reorder request: {moved_name}")
+        } else {
+            format!("Move request: {moved_name}")
+        };
+        self.commit_git_change(&commit_msg);
+
+        for tab in &self.tabs {
+            if let WorkbenchTab::Request(view) = tab {
+                let tab_req_id = view.read(cx).request_id().to_string();
+                if tab_req_id == request_id
+                    && let Some(fp) = &new_file_path_opt
+                {
+                    let pid = target_project_id.to_string();
+                    let fp = fp.clone();
+                    view.update(cx, |v, _| v.set_location(pid, fp));
+                }
+                if let Some((_, new_order)) =
+                    updated_orders.iter().find(|(id, _)| id == &tab_req_id)
+                {
+                    let order = *new_order;
+                    view.update(cx, |v, _| v.set_order(order));
+                }
+            }
+        }
+
+        self.sync_sidebars(None, cx);
+        self.reveal_and_select_in_explorers(&format!("req:{request_id}"), cx);
+        self.sync_all_tabs(window, cx);
+        if !same_container {
+            window.push_notification(format!("Moved \"{moved_name}\"."), cx);
+        }
+        cx.notify();
     }
 
     fn rename_explorer_node(
@@ -8031,6 +8101,77 @@ fn collect_folder_subtree_paths(
     }
 }
 
+fn container_requests<'a>(
+    proj: &'a ProjectNode,
+    folder_id: Option<&str>,
+) -> Option<&'a [testrix_core::RequestNode]> {
+    fn find_in_folders<'a>(
+        folders: &'a [FolderNode],
+        folder_id: &str,
+    ) -> Option<&'a [testrix_core::RequestNode]> {
+        for f in folders {
+            if f.doc.id == folder_id {
+                return Some(&f.requests);
+            }
+            if let Some(found) = find_in_folders(&f.folders, folder_id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    match folder_id {
+        Some(fid) => find_in_folders(&proj.folders, fid),
+        None => Some(&proj.requests),
+    }
+}
+
+fn container_requests_mut<'a>(
+    proj: &'a mut ProjectNode,
+    folder_id: Option<&str>,
+) -> Option<&'a mut Vec<testrix_core::RequestNode>> {
+    fn find_in_folders_mut<'a>(
+        folders: &'a mut [FolderNode],
+        folder_id: &str,
+    ) -> Option<&'a mut Vec<testrix_core::RequestNode>> {
+        for f in folders {
+            if f.doc.id == folder_id {
+                return Some(&mut f.requests);
+            }
+            if let Some(found) = find_in_folders_mut(&mut f.folders, folder_id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    match folder_id {
+        Some(fid) => find_in_folders_mut(&mut proj.folders, fid),
+        None => Some(&mut proj.requests),
+    }
+}
+
+/// Inserts `req` at `insert_ix` (clamped to `requests.len()`) and normalizes `doc.order`
+/// (`10, 20, 30, ...`), returning `(index, request_id, new_order)` for every entry whose
+/// `order` changed.
+fn insert_and_normalize_request_order(
+    requests: &mut Vec<testrix_core::RequestNode>,
+    req: testrix_core::RequestNode,
+    insert_ix: usize,
+) -> Vec<(usize, String, i32)> {
+    let ix = insert_ix.min(requests.len());
+    requests.insert(ix, req);
+    let mut changed = Vec::new();
+    for (i, item) in requests.iter_mut().enumerate() {
+        let new_order = ((i as i32) + 1) * 10;
+        if item.doc.order != new_order {
+            item.doc.order = new_order;
+            changed.push((i, item.doc.id.clone(), new_order));
+        }
+    }
+    changed
+}
+
 fn take_request_from_folders(
     folders: &mut [FolderNode],
     request_id: &str,
@@ -8599,6 +8740,71 @@ mod tests {
         assert_eq!(
             replace_url_base_prefix("/get", "{{base_url}}", "{{base_url_emr}}"),
             None
+        );
+    }
+
+    fn make_test_request(id: &str, name: &str, order: i32) -> testrix_core::RequestNode {
+        let mut doc = HttpRequestDoc::new(id, name, HttpMethod::Get, "https://example.com");
+        doc.order = order;
+        testrix_core::RequestNode {
+            doc,
+            file_path: PathBuf::from(format!("/tmp/{id}.request.yaml")),
+        }
+    }
+
+    #[test]
+    fn reorders_requests_within_same_container_and_normalizes_orders() {
+        let mut requests = vec![
+            make_test_request("req-a", "A", 0),
+            make_test_request("req-b", "B", 0),
+            make_test_request("req-c", "C", 0),
+        ];
+
+        // Forward move: A (0) dropped onto C (2) -> [B, C, A]
+        let removed = requests.remove(0);
+        let changed = insert_and_normalize_request_order(&mut requests, removed, 2);
+        let ids: Vec<&str> = requests.iter().map(|r| r.doc.id.as_str()).collect();
+        assert_eq!(ids, vec!["req-b", "req-c", "req-a"]);
+        assert_eq!(
+            requests.iter().map(|r| r.doc.order).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        assert_eq!(changed.len(), 3);
+
+        // Backward move: A (2) dropped onto B (0) -> [A, B, C]
+        let removed = requests.remove(2);
+        let changed = insert_and_normalize_request_order(&mut requests, removed, 0);
+        let ids: Vec<&str> = requests.iter().map(|r| r.doc.id.as_str()).collect();
+        assert_eq!(ids, vec!["req-a", "req-b", "req-c"]);
+        assert_eq!(
+            requests.iter().map(|r| r.doc.order).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        assert_eq!(changed.len(), 3);
+    }
+
+    #[test]
+    fn inserts_cross_folder_request_at_target_slot_or_end() {
+        let mut requests = vec![
+            make_test_request("req-x", "X", 10),
+            make_test_request("req-y", "Y", 20),
+        ];
+
+        // Drop cross-folder request onto Y (index 1) -> [X, Z, Y]
+        let moved = make_test_request("req-z", "Z", 0);
+        let changed = insert_and_normalize_request_order(&mut requests, moved, 1);
+        let ids: Vec<&str> = requests.iter().map(|r| r.doc.id.as_str()).collect();
+        assert_eq!(ids, vec!["req-x", "req-z", "req-y"]);
+        assert_eq!(
+            requests.iter().map(|r| r.doc.order).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        assert_eq!(
+            changed
+                .iter()
+                .map(|(_, id, ord)| (id.as_str(), *ord))
+                .collect::<Vec<_>>(),
+            vec![("req-z", 20), ("req-y", 30)]
         );
     }
 }

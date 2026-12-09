@@ -751,6 +751,10 @@ impl RequestTabView {
         self.ephemeral = false;
     }
 
+    pub(crate) fn set_order(&mut self, order: i32) {
+        self.saved_doc.order = order;
+    }
+
     pub(crate) fn set_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.saved_doc.name = name.to_string();
         if !self.dirty {

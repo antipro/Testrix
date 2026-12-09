@@ -68,6 +68,7 @@ pub(crate) enum ExplorerEvent {
         request_id: String,
         target_project_id: String,
         target_folder_id: Option<String>,
+        target_request_id: Option<String>,
     },
     MoveFolder {
         source_project_id: String,
@@ -146,6 +147,7 @@ enum NodeMeta {
     },
     Request {
         project_id: String,
+        folder_id: Option<String>,
         request_id: String,
         name: String,
         method: HttpMethod,
@@ -746,6 +748,7 @@ fn render_tree_row(
         }
         Some(NodeMeta::Request {
             project_id,
+            folder_id: _,
             request_id,
             name,
             method,
@@ -822,21 +825,53 @@ fn render_tree_row(
     match drag_meta {
         Some(NodeMeta::Request {
             project_id,
+            folder_id,
             request_id,
             name,
             method,
-        }) => item.on_drag(
-            DraggedRequest {
-                source: DragSourceKind::Explorer,
-                project_id: Some(project_id),
-                request_id: Some(request_id),
-                name,
-                method,
-                url: String::new(),
-                snapshot_doc: None,
-            },
-            |drag, _, _, cx| cx.new(|_| DragPreview(drag.name.clone())),
-        ),
+        }) => {
+            let target_pid = project_id.clone();
+            let target_fid = folder_id.clone();
+            let target_rid = request_id.clone();
+            let view_drop_req = view_drop.clone();
+            item.on_drag(
+                DraggedRequest {
+                    source: DragSourceKind::Explorer,
+                    project_id: Some(project_id),
+                    request_id: Some(request_id),
+                    name,
+                    method,
+                    url: String::new(),
+                    snapshot_doc: None,
+                },
+                |drag, _, _, cx| cx.new(|_| DragPreview(drag.name.clone())),
+            )
+            .drag_over::<DraggedRequest>(|style, _, _, cx| {
+                style
+                    .bg(cx.theme().accent.opacity(0.45))
+                    .border_1()
+                    .border_color(cx.theme().primary)
+            })
+            .on_drop(move |drag: &DraggedRequest, _, cx| {
+                if drag.source == DragSourceKind::Explorer
+                    && drag.request_id.as_deref() == Some(target_rid.as_str())
+                {
+                    return;
+                }
+                let target_pid = target_pid.clone();
+                let target_fid = target_fid.clone();
+                let target_rid = target_rid.clone();
+                view_drop_req.update(cx, |_, cx| {
+                    emit_drop_into_explorer(
+                        drag,
+                        target_pid,
+                        target_fid,
+                        Some(target_rid),
+                        cx,
+                    );
+                });
+            })
+        }
         Some(NodeMeta::Project { project_id, .. }) => {
             let target_tree_id = format!("proj:{project_id}");
             let target_tid_fld = target_tree_id.clone();
@@ -856,7 +891,7 @@ fn render_tree_row(
                     cx.emit(ExplorerEvent::ExpandedStateChanged(
                         panel.sorted_expanded_ids(),
                     ));
-                    emit_drop_into_explorer(drag, target_pid, None, cx);
+                    emit_drop_into_explorer(drag, target_pid, None, None, cx);
                 });
             })
             .drag_over::<DraggedFolder>(|style, _, _, cx| {
@@ -916,7 +951,7 @@ fn render_tree_row(
                     cx.emit(ExplorerEvent::ExpandedStateChanged(
                         panel.sorted_expanded_ids(),
                     ));
-                    emit_drop_into_explorer(drag, target_pid, Some(target_fid), cx);
+                    emit_drop_into_explorer(drag, target_pid, Some(target_fid), None, cx);
                 });
             })
             .drag_over::<DraggedFolder>(|style, _, _, cx| {
@@ -954,6 +989,7 @@ fn emit_drop_into_explorer(
     drag: &DraggedRequest,
     target_project_id: String,
     target_folder_id: Option<String>,
+    target_request_id: Option<String>,
     cx: &mut Context<ExplorerPanel>,
 ) {
     match drag.source {
@@ -975,6 +1011,7 @@ fn emit_drop_into_explorer(
                     request_id,
                     target_project_id,
                     target_folder_id,
+                    target_request_id,
                 });
             }
         }
@@ -1299,7 +1336,7 @@ fn build_project_item(
         ));
     }
     for req in fp.requests {
-        children.push(build_request_item(meta, &proj.doc.id, req));
+        children.push(build_request_item(meta, &proj.doc.id, None, req));
     }
 
     TreeItem::new(tree_id, proj.doc.name.clone())
@@ -1341,7 +1378,12 @@ fn build_folder_item(
         ));
     }
     for req in ff.requests {
-        children.push(build_request_item(meta, project_id, req));
+        children.push(build_request_item(
+            meta,
+            project_id,
+            Some(&folder.doc.id),
+            req,
+        ));
     }
 
     TreeItem::new(tree_id, folder.doc.name.clone())
@@ -1352,6 +1394,7 @@ fn build_folder_item(
 fn build_request_item(
     meta: &mut HashMap<String, NodeMeta>,
     project_id: &str,
+    folder_id: Option<&str>,
     req: &RequestNode,
 ) -> TreeItem {
     let tree_id = format!("req:{}", req.doc.id);
@@ -1359,6 +1402,7 @@ fn build_request_item(
         tree_id.clone(),
         NodeMeta::Request {
             project_id: project_id.to_string(),
+            folder_id: folder_id.map(ToString::to_string),
             request_id: req.doc.id.clone(),
             name: req.doc.name.clone(),
             method: req.doc.request.method,
