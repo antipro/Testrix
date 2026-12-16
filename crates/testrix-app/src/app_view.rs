@@ -2184,8 +2184,13 @@ impl TestrixApp {
                 request_id,
                 snapshot,
             } => {
-                if self.remember_responses {
-                    let _ = save_request_response(&self.workspace.root_dir, &request_id, &snapshot);
+                if self.remember_responses && snapshot.size_bytes <= 5 * 1024 * 1024 {
+                    let root_dir = self.workspace.root_dir.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = save_request_response(&root_dir, &request_id, &snapshot);
+                        })
+                        .detach();
                 }
             }
             RequestTabEvent::RequestExecuted {

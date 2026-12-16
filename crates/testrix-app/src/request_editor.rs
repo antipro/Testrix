@@ -273,6 +273,7 @@ pub(crate) struct RequestTabView {
     active_request_section: RequestSection,
     active_response_section: ResponseSection,
     response_body_format: ResponseBodyFormat,
+    detected_response_language: &'static str,
     execution: RequestExecutionState,
     response_body_editor: Entity<EditorState>,
     show_secret_headers: bool,
@@ -581,6 +582,7 @@ impl RequestTabView {
             active_request_section: RequestSection::Params,
             active_response_section: ResponseSection::Body,
             response_body_format: ResponseBodyFormat::Auto,
+            detected_response_language: "text",
             execution: RequestExecutionState::Idle,
             response_body_editor,
             show_secret_headers: false,
@@ -967,6 +969,7 @@ impl RequestTabView {
 
     pub(crate) fn clear_response(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.execution = RequestExecutionState::Idle;
+        self.detected_response_language = "text";
         self.response_body_editor.update(cx, |editor, cx| {
             editor.set_highlighter("text", cx);
             editor.set_value("", window, cx);
@@ -989,6 +992,7 @@ impl RequestTabView {
         } else {
             self.response_body_format.language(snapshot)
         };
+        self.detected_response_language = lang;
         let pretty = snapshot.pretty_body.clone();
         self.response_body_editor.update(cx, |editor, cx| {
             editor.set_folding(!is_large, window, cx);
@@ -2837,11 +2841,12 @@ impl RequestTabView {
                                         .xsmall()
                                         .icon(IconName::Copy)
                                         .label(crate::i18n::t("copy_body"))
-                                        .on_click(cx.listener({
-                                            let body = snapshot.pretty_body.clone();
-                                            move |_, _, window, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let RequestExecutionState::Completed(snapshot) =
+                                                &this.execution
+                                            {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    body.clone(),
+                                                    snapshot.pretty_body.clone(),
                                                 ));
                                                 window.push_notification(
                                                     "Response body copied to clipboard.",
@@ -2999,7 +3004,13 @@ impl RequestTabView {
                     .when(
                         self.active_response_section == ResponseSection::Body,
                         |this| {
-                            let snap_for_fmt = snapshot.clone();
+                            let syntax_label = match self.response_body_format {
+                                ResponseBodyFormat::Auto => self.detected_response_language,
+                                ResponseBodyFormat::Json => "json",
+                                ResponseBodyFormat::Xml | ResponseBodyFormat::Html => "html",
+                                ResponseBodyFormat::Yaml => "yaml",
+                                ResponseBodyFormat::Text => "text",
+                            };
                             this.child(
                                 v_flex()
                                     .size_full()
@@ -3015,11 +3026,7 @@ impl RequestTabView {
                                                 div()
                                                     .text_xs()
                                                     .text_color(cx.theme().muted_foreground)
-                                                    .child(format!(
-                                                        "Syntax: {}",
-                                                        self.response_body_format
-                                                            .language(snapshot)
-                                                    )),
+                                                    .child(format!("Syntax: {syntax_label}")),
                                             )
                                             .child(
                                                 h_flex()
@@ -3027,7 +3034,6 @@ impl RequestTabView {
                                                     .children(
                                                         ResponseBodyFormat::ALL.iter().map(|fmt| {
                                                             let fmt = *fmt;
-                                                            let snap_click = snap_for_fmt.clone();
                                                             Button::new(SharedString::from(format!(
                                                                 "resp-fmt-{id_base}-{}",
                                                                 fmt.label()
@@ -3045,8 +3051,12 @@ impl RequestTabView {
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
                                                                     this.response_body_format = fmt;
-                                                                    let lang =
-                                                                        fmt.language(&snap_click);
+                                                                    let lang = if let RequestExecutionState::Completed(snapshot) = &this.execution {
+                                                                        fmt.language(snapshot)
+                                                                    } else {
+                                                                        "text"
+                                                                    };
+                                                                    this.detected_response_language = lang;
                                                                     this.response_body_editor.update(
                                                                         cx,
                                                                         |ed, cx| {
