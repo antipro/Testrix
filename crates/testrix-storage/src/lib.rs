@@ -24,7 +24,7 @@ pub use workspace::{
     import_project_bundle, init_or_load_config, init_or_load_config_at, load_global_environment,
     load_project,
     load_request_response, load_workspace, load_workspace_environments,
-    load_workspace_explorer_state, load_workspace_history, load_workspace_sets,
+    load_workspace_explorer_state, load_workspace_explorer_sync, load_workspace_history, load_workspace_sets,
     load_workspace_sidebar_panes, load_workspace_tabs, merge_environments_into_dir, move_folder,
     move_request, save_config_appearance,
     save_config_appearance_at, save_config_key_bindings, save_config_key_bindings_at,
@@ -33,7 +33,7 @@ pub use workspace::{
     save_config_sync_settings, save_config_sync_settings_at, save_config_workspace_dir,
     save_config_workspace_dir_at, save_environment, save_folder, save_global_environment,
     save_project, save_request,
-    save_request_response, save_workspace_explorer_state, save_workspace_history,
+    save_request_response, save_workspace_explorer_state, save_workspace_explorer_sync, save_workspace_history,
     save_workspace_sets, save_workspace_sidebar_panes, save_workspace_state, save_workspace_tabs, to_yaml_pretty,
     validate_yaml_file, write_yaml_atomic,
 };

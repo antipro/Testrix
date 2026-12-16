@@ -83,6 +83,7 @@ pub(crate) enum ExplorerEvent {
     },
     ExpandedStateChanged(Vec<String>),
     ReloadWorkspace,
+    ToggleSync,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +165,8 @@ pub(crate) struct ExplorerPanel {
     expanded_ids: HashSet<String>,
     meta: HashMap<String, NodeMeta>,
     dirty_keys: HashSet<String>,
+    sync_enabled: bool,
+    synced_tree_id: Option<String>,
     workspace_snapshot: WorkspaceTree,
     _subscriptions: Vec<Subscription>,
 }
@@ -218,6 +221,8 @@ impl ExplorerPanel {
             expanded_ids: HashSet::new(),
             meta: HashMap::new(),
             dirty_keys: HashSet::new(),
+            sync_enabled: false,
+            synced_tree_id: None,
             workspace_snapshot: WorkspaceTree::default(),
             _subscriptions: vec![search_sub, rename_sub, tree_sub],
         }
@@ -281,7 +286,51 @@ impl ExplorerPanel {
         self.rebuild_tree(cx);
     }
 
+    pub(crate) fn set_sync_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.sync_enabled != enabled {
+            self.sync_enabled = enabled;
+            if !enabled {
+                self.synced_tree_id = None;
+            }
+            cx.notify();
+        }
+    }
+
     pub(crate) fn reveal_and_select(&mut self, tree_id: &str, cx: &mut Context<Self>) {
+        self.synced_tree_id = Some(tree_id.to_string());
+
+        let mut expanded_changed = false;
+        if let Some(req_id) = tree_id.strip_prefix("req:") {
+            if let Some((project, ancestors, _)) = self.workspace_snapshot.find_request(req_id) {
+                expanded_changed |= self
+                    .expanded_ids
+                    .insert(format!("proj:{}", project.doc.id));
+                for folder in ancestors {
+                    expanded_changed |= self
+                        .expanded_ids
+                        .insert(format!("fld:{}", folder.doc.id));
+                }
+            }
+        } else if let Some(fld_id) = tree_id.strip_prefix("fld:") {
+            if let Some((project, chain)) = self.workspace_snapshot.find_folder(fld_id) {
+                expanded_changed |= self
+                    .expanded_ids
+                    .insert(format!("proj:{}", project.doc.id));
+                for folder in chain.iter().take(chain.len().saturating_sub(1)) {
+                    expanded_changed |= self
+                        .expanded_ids
+                        .insert(format!("fld:{}", folder.doc.id));
+                }
+            }
+        }
+
+        if expanded_changed {
+            cx.emit(ExplorerEvent::ExpandedStateChanged(
+                self.sorted_expanded_ids(),
+            ));
+            self.rebuild_tree(cx);
+        }
+
         let id: SharedString = tree_id.to_string().into();
         self.tree_state.update(cx, |state, cx| {
             state.reveal_item(&id, gpui_kit::ScrollStrategy::Nearest, cx);
@@ -314,8 +363,18 @@ impl ExplorerPanel {
             .map(|fp| build_project_item(&mut self.meta, &self.expanded_ids, fp, force_expand))
             .collect();
 
+        let synced_id = if self.sync_enabled {
+            self.synced_tree_id.clone().map(SharedString::from)
+        } else {
+            None
+        };
         self.tree_state.update(cx, |state, cx| {
             state.set_items(items, cx);
+            if let Some(ref id) = synced_id
+                && let Some(ix) = state.index_of(id)
+            {
+                state.set_selected_index(Some(ix), cx);
+            }
         });
         cx.notify();
     }
@@ -389,6 +448,21 @@ impl ExplorerPanel {
                                 }),
                         )
                     }),
+            )
+            .child(
+                Button::new(SharedString::from(format!("explorer-sync-{id_suffix}")))
+                    .xsmall()
+                    .when(self.sync_enabled, |b| b.primary())
+                    .when(!self.sync_enabled, |b| b.ghost())
+                    .icon(LucideIcon::ArrowLeftRight)
+                    .tooltip(if self.sync_enabled {
+                        "Sync with active tab (On)"
+                    } else {
+                        "Sync with active tab (Off)"
+                    })
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(ExplorerEvent::ToggleSync);
+                    })),
             )
             .child(
                 Button::new(SharedString::from(format!("explorer-reload-{id_suffix}")))

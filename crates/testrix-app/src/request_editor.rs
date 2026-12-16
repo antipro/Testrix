@@ -965,18 +965,46 @@ impl RequestTabView {
         cx.notify();
     }
 
+    pub(crate) fn clear_response(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.execution = RequestExecutionState::Idle;
+        self.response_body_editor.update(cx, |editor, cx| {
+            editor.set_highlighter("text", cx);
+            editor.set_value("", window, cx);
+            editor.set_folding(true, window, cx);
+            editor.set_soft_wrap(true, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn apply_response_to_editor(
+        &mut self,
+        snapshot: &HttpResponseSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const LARGE_RESPONSE_BYTES: usize = 1024 * 1024;
+        let is_large = snapshot.pretty_body.len() > LARGE_RESPONSE_BYTES;
+        let lang = if is_large && self.response_body_format == ResponseBodyFormat::Auto {
+            "text"
+        } else {
+            self.response_body_format.language(snapshot)
+        };
+        let pretty = snapshot.pretty_body.clone();
+        self.response_body_editor.update(cx, |editor, cx| {
+            editor.set_folding(!is_large, window, cx);
+            editor.set_soft_wrap(!is_large, window, cx);
+            editor.set_highlighter(lang, cx);
+            editor.set_value(pretty, window, cx);
+        });
+    }
+
     pub(crate) fn restore_response(
         &mut self,
         snapshot: HttpResponseSnapshot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lang = self.response_body_format.language(&snapshot);
-        let pretty = snapshot.pretty_body.clone();
-        self.response_body_editor.update(cx, |editor, cx| {
-            editor.set_highlighter(lang, cx);
-            editor.set_value(pretty, window, cx);
-        });
+        self.apply_response_to_editor(&snapshot, window, cx);
         self.execution = RequestExecutionState::Completed(Box::new(snapshot));
         cx.notify();
     }
@@ -1138,12 +1166,7 @@ impl RequestTabView {
                 this.active_cancel = None;
                 match outcome {
                     Ok(Ok(snapshot)) => {
-                        let lang = this.response_body_format.language(&snapshot);
-                        let pretty = snapshot.pretty_body.clone();
-                        this.response_body_editor.update(cx, |editor, cx| {
-                            editor.set_highlighter(lang, cx);
-                            editor.set_value(pretty, window, cx);
-                        });
+                        this.apply_response_to_editor(&snapshot, window, cx);
                         let script = this.post_script_editor.read(cx).value().to_string();
                         if !script.trim().is_empty() {
                             let req_name = this.name_input.read(cx).value().trim().to_string();
@@ -2825,6 +2848,19 @@ impl RequestTabView {
                                                     cx,
                                                 );
                                             }
+                                        })),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "close-resp-{id_base}"
+                                        )))
+                                        .outline()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .label("Close")
+                                        .tooltip("Close response and release memory")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.clear_response(window, cx);
                                         })),
                                     ),
                             ),

@@ -45,6 +45,8 @@ struct WorkspaceStateFile {
     expanded_nodes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sidebar_panes: Vec<String>,
+    #[serde(default)]
+    explorer_sync: bool,
 }
 
 /// Persisted open-tab list and active tab key for a workspace.
@@ -310,6 +312,32 @@ pub fn save_workspace_sidebar_panes(
         WorkspaceStateFile::default()
     };
     state.sidebar_panes = panes.to_vec();
+    write_yaml_atomic(&state_path, &state)
+}
+
+/// Loads whether Explorer <-> Tab sync is enabled from `.testrix-state.yaml`.
+pub fn load_workspace_explorer_sync(workspace_root: &Path) -> bool {
+    let state_path = workspace_root.join(WORKSPACE_STATE_FILE);
+    if !state_path.is_file() {
+        return false;
+    }
+    read_yaml_file::<WorkspaceStateFile>(&state_path)
+        .map(|s| s.explorer_sync)
+        .unwrap_or(false)
+}
+
+/// Persists whether Explorer <-> Tab sync is enabled in `.testrix-state.yaml`.
+pub fn save_workspace_explorer_sync(
+    workspace_root: &Path,
+    enabled: bool,
+) -> Result<(), StorageError> {
+    let state_path = workspace_root.join(WORKSPACE_STATE_FILE);
+    let mut state = if state_path.is_file() {
+        read_yaml_file::<WorkspaceStateFile>(&state_path).unwrap_or_default()
+    } else {
+        WorkspaceStateFile::default()
+    };
+    state.explorer_sync = enabled;
     write_yaml_atomic(&state_path, &state)
 }
 

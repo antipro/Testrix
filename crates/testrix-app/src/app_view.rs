@@ -64,14 +64,16 @@ use testrix_storage::{
     delete_environment, delete_folder, delete_project, delete_request, duplicate_request,
     ensure_seeded_workspace, ensure_workspace_git_repo, import_project_bundle, init_or_load_config,
     list_file_commits, load_request_response, load_sync_base, load_workspace,
-    load_workspace_environments, load_workspace_explorer_state, load_workspace_history,
+    load_workspace_environments, load_workspace_explorer_state, load_workspace_explorer_sync,
+    load_workspace_history,
     load_workspace_sets, load_workspace_sidebar_panes, load_workspace_tabs, move_folder,
     move_request,
     read_file_at_commit, restore_file_from_commit, save_config_appearance,
     save_config_key_bindings, save_config_preferences, save_config_share_settings,
     save_config_shared_projects, save_config_sync_settings, save_config_workspace_dir,
     save_environment, save_folder, save_global_environment, save_project, save_request,
-    save_request_response, save_sync_base, save_workspace_explorer_state, save_workspace_history,
+    save_request_response, save_sync_base, save_workspace_explorer_state,
+    save_workspace_explorer_sync, save_workspace_history,
     save_workspace_sets, save_workspace_sidebar_panes, save_workspace_state, save_workspace_tabs,
     three_way_merge_trees,
 };
@@ -345,6 +347,7 @@ pub struct TestrixApp {
     runner: HttpRunner,
     sidebar_panes: Vec<Entity<SidebarPane>>,
     sidebar_pane_subscriptions: Vec<Subscription>,
+    explorer_sync_enabled: bool,
     history_entries: Vec<RequestHistoryEntry>,
     request_sets: Vec<RequestSet>,
     env_editor: Entity<EnvEditorView>,
@@ -521,6 +524,7 @@ impl TestrixApp {
         Theme::global_mut(cx).font_size = initial_ui_font_size.pixels();
         apply_keybindings(&initial_key_bindings, cx);
 
+        let explorer_sync_enabled = load_workspace_explorer_sync(&workspace.root_dir);
         let mut app = Self {
             focus_handle: cx.focus_handle(),
             workspace_dir,
@@ -528,6 +532,7 @@ impl TestrixApp {
             runner,
             sidebar_panes,
             sidebar_pane_subscriptions: Vec::new(),
+            explorer_sync_enabled,
             history_entries,
             request_sets,
             env_editor,
@@ -812,8 +817,12 @@ impl TestrixApp {
     }
 
     fn sync_sidebars(&mut self, expanded_nodes: Option<&[String]>, cx: &mut Context<Self>) {
+        let sync_enabled = self.explorer_sync_enabled;
         for pane in &self.sidebar_panes {
             pane.update(cx, |p, cx| {
+                p.explorer.update(cx, |panel, cx| {
+                    panel.set_sync_enabled(sync_enabled, cx);
+                });
                 p.sync_data(
                     &self.workspace,
                     &self.history_entries,
@@ -822,6 +831,15 @@ impl TestrixApp {
                     cx,
                 );
             });
+        }
+    }
+
+    fn sync_active_tab_to_explorers(&mut self, cx: &mut Context<Self>) {
+        if !self.explorer_sync_enabled {
+            return;
+        }
+        if let Some(key) = self.active_tab_key(cx) {
+            self.reveal_and_select_in_explorers(&key, cx);
         }
     }
 
@@ -860,7 +878,7 @@ impl TestrixApp {
                     && let Some(ix) = self.tabs.iter().position(|t| t.key(cx) == active_key)
                 {
                     self.set_active_tab(ix);
-                    self.reveal_and_select_in_explorers(&active_key, cx);
+                    self.sync_active_tab_to_explorers(cx);
                 }
                 self.persist_open_tabs(cx);
                 return;
@@ -1017,6 +1035,23 @@ impl TestrixApp {
                 let _ = save_workspace_explorer_state(&self.workspace.root_dir, &expanded);
             }
             ExplorerEvent::ReloadWorkspace => self.reload_workspace(window, cx),
+            ExplorerEvent::ToggleSync => {
+                self.explorer_sync_enabled = !self.explorer_sync_enabled;
+                let _ = save_workspace_explorer_sync(
+                    &self.workspace.root_dir,
+                    self.explorer_sync_enabled,
+                );
+                let sync_enabled = self.explorer_sync_enabled;
+                for pane in &self.sidebar_panes {
+                    pane.update(cx, |p, cx| {
+                        p.explorer.update(cx, |panel, cx| {
+                            panel.set_sync_enabled(sync_enabled, cx);
+                        });
+                    });
+                }
+                self.sync_active_tab_to_explorers(cx);
+                cx.notify();
+            }
         }
     }
 
@@ -1888,7 +1923,7 @@ impl TestrixApp {
 
         if let Some(existing_ix) = self.tabs.iter().position(|tab| tab.key(cx) == target_key) {
             self.set_active_tab(existing_ix);
-            self.reveal_and_select_in_explorers(&target_key, cx);
+            self.sync_active_tab_to_explorers(cx);
             self.persist_open_tabs(cx);
             cx.notify();
             return;
@@ -1984,7 +2019,7 @@ impl TestrixApp {
 
         self.tabs.push(new_tab);
         self.set_active_tab(self.tabs.len() - 1);
-        self.reveal_and_select_in_explorers(&target_key, cx);
+        self.sync_active_tab_to_explorers(cx);
         self.refresh_dirty_indicators(cx);
         self.persist_open_tabs(cx);
         cx.notify();
@@ -3154,6 +3189,7 @@ impl TestrixApp {
             Some(0)
         };
         self.context_tab_ix = None;
+        self.sync_active_tab_to_explorers(cx);
         self.refresh_dirty_indicators(cx);
         self.persist_open_tabs(cx);
         cx.notify();
@@ -7764,8 +7800,7 @@ impl TestrixApp {
                             if let Some(project_id) = project_id {
                                 this.set_active_project(&project_id, window, cx);
                             }
-                            let key = this.tabs[*ix].key(cx);
-                            this.reveal_and_select_in_explorers(&key, cx);
+                            this.sync_active_tab_to_explorers(cx);
                             this.persist_open_tabs(cx);
                             cx.notify();
                         }
