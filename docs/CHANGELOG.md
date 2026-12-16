@@ -4,6 +4,19 @@ All notable changes to Testrix are documented in this file.
 
 ## [Unreleased]
 
+## [v1.5.0] - 2026-12-16
+
+### Added
+- Support drag-and-drop request reordering within and across folders in the Explorer.
+- Add an Explorer-Tab sync toggle button (`ArrowLeftRight`) that expands, scrolls to, and selects the active tab's item in the Explorer (persisted per workspace).
+- Add a **Close** button in the response panel to clear the current response and release memory.
+
+### Changed
+- Truncate response body previews above 1 MB to 512 KB in the editor (with a **Load Full** option), skip automatic JSON pretty-printing above 1 MB, and disable folding/soft-wrap for large payloads.
+
+### Fixed
+- Eliminate per-frame response snapshot and body clones in `render_response_pane` and offload response caching (`remember_responses`) to a background thread.
+
 ## [v1.4.0] - 2026-12-08
 
 ### Added
