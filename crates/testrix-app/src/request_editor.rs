@@ -274,6 +274,8 @@ pub(crate) struct RequestTabView {
     active_response_section: ResponseSection,
     response_body_format: ResponseBodyFormat,
     detected_response_language: &'static str,
+    response_truncated: bool,
+    response_force_full: bool,
     execution: RequestExecutionState,
     response_body_editor: Entity<EditorState>,
     show_secret_headers: bool,
@@ -583,6 +585,8 @@ impl RequestTabView {
             active_response_section: ResponseSection::Body,
             response_body_format: ResponseBodyFormat::Auto,
             detected_response_language: "text",
+            response_truncated: false,
+            response_force_full: false,
             execution: RequestExecutionState::Idle,
             response_body_editor,
             show_secret_headers: false,
@@ -970,6 +974,8 @@ impl RequestTabView {
     pub(crate) fn clear_response(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.execution = RequestExecutionState::Idle;
         self.detected_response_language = "text";
+        self.response_truncated = false;
+        self.response_force_full = false;
         self.response_body_editor.update(cx, |editor, cx| {
             editor.set_highlighter("text", cx);
             editor.set_value("", window, cx);
@@ -986,6 +992,7 @@ impl RequestTabView {
         cx: &mut Context<Self>,
     ) {
         const LARGE_RESPONSE_BYTES: usize = 1024 * 1024;
+        const PREVIEW_TRUNCATE_BYTES: usize = 512 * 1024;
         let is_large = snapshot.pretty_body.len() > LARGE_RESPONSE_BYTES;
         let lang = if is_large && self.response_body_format == ResponseBodyFormat::Auto {
             "text"
@@ -993,12 +1000,24 @@ impl RequestTabView {
             self.response_body_format.language(snapshot)
         };
         self.detected_response_language = lang;
-        let pretty = snapshot.pretty_body.clone();
+
+        let display_text = if is_large && !self.response_force_full {
+            self.response_truncated = true;
+            let mut end = PREVIEW_TRUNCATE_BYTES.min(snapshot.pretty_body.len());
+            while end > 0 && !snapshot.pretty_body.is_char_boundary(end) {
+                end -= 1;
+            }
+            snapshot.pretty_body[..end].to_string()
+        } else {
+            self.response_truncated = false;
+            snapshot.pretty_body.clone()
+        };
+
         self.response_body_editor.update(cx, |editor, cx| {
             editor.set_folding(!is_large, window, cx);
             editor.set_soft_wrap(!is_large, window, cx);
             editor.set_highlighter(lang, cx);
-            editor.set_value(pretty, window, cx);
+            editor.set_value(display_text, window, cx);
         });
     }
 
@@ -1008,6 +1027,7 @@ impl RequestTabView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.response_force_full = false;
         self.apply_response_to_editor(&snapshot, window, cx);
         self.execution = RequestExecutionState::Completed(Box::new(snapshot));
         cx.notify();
@@ -1170,6 +1190,7 @@ impl RequestTabView {
                 this.active_cancel = None;
                 match outcome {
                     Ok(Ok(snapshot)) => {
+                        this.response_force_full = false;
                         this.apply_response_to_editor(&snapshot, window, cx);
                         let script = this.post_script_editor.read(cx).value().to_string();
                         if !script.trim().is_empty() {
@@ -3084,6 +3105,53 @@ impl RequestTabView {
                                                     ),
                                             ),
                                     )
+                                    .when(self.response_truncated, |col| {
+                                        let total_str = format_bytes(snapshot.pretty_body.len());
+                                        col.child(
+                                            h_flex()
+                                                .w_full()
+                                                .px_3()
+                                                .py_1p5()
+                                                .justify_between()
+                                                .items_center()
+                                                .gap_2()
+                                                .rounded(cx.theme().radius)
+                                                .bg(cx.theme().secondary)
+                                                .border_1()
+                                                .border_color(cx.theme().border)
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(format!(
+                                                            "Preview truncated: showing first 512 KB of {total_str} to keep the UI responsive. (Copy Body & Save as File use the full response.)"
+                                                        )),
+                                                )
+                                                .child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "resp-load-full-{id_base}"
+                                                    )))
+                                                    .outline()
+                                                    .xsmall()
+                                                    .label("Load Full")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.response_force_full = true;
+                                                        if let RequestExecutionState::Completed(
+                                                            snap,
+                                                        ) = &this.execution
+                                                        {
+                                                            let snap_owned = (**snap).clone();
+                                                            this.apply_response_to_editor(
+                                                                &snap_owned,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        )
+                                    })
                                     .child(
                                         div().flex_1().min_h_0().child(
                                             Editor::new(&self.response_body_editor)

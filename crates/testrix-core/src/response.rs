@@ -90,8 +90,14 @@ pub enum RequestExecutionState {
     Cancelled,
 }
 
-/// Attempts to pretty-print JSON payloads; returns input unchanged for non-JSON text.
+/// Maximum raw body size (1 MB) for automatic JSON pretty-printing.
+const MAX_AUTO_PRETTY_BYTES: usize = 1024 * 1024;
+
+/// Attempts to pretty-print JSON payloads up to 1 MB; returns input unchanged for larger or non-JSON text.
 pub fn format_pretty_body(raw: &str, content_type: Option<&str>) -> String {
+    if raw.len() > MAX_AUTO_PRETTY_BYTES {
+        return raw.to_string();
+    }
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     if (ct.contains("json") || looks_like_json(raw))
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
