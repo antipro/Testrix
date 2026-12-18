@@ -2,7 +2,6 @@ const crypto = require('node:crypto');
 
 const SESSION_SECRET = process.env.SESSION_SECRET || 'testrix-dev-secret-change-me';
 const COOKIE_NAME = 'testrix_token';
-const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -20,11 +19,11 @@ function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(keyBuf, derived);
 }
 
-function signToken(payload) {
-  const data = {
-    ...payload,
-    exp: Date.now() + TOKEN_TTL_MS,
-  };
+function signToken(payload, options = {}) {
+  const data = { ...payload };
+  if (typeof options.expiresInMs === 'number' && Number.isFinite(options.expiresInMs) && options.expiresInMs > 0) {
+    data.exp = Date.now() + options.expiresInMs;
+  }
   const body = Buffer.from(JSON.stringify(data), 'utf8').toString('base64url');
   const sig = crypto
     .createHmac('sha256', SESSION_SECRET)
@@ -49,8 +48,13 @@ function verifyToken(token) {
   }
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+    if (!parsed || typeof parsed !== 'object') {
       return null;
+    }
+    if (parsed.exp !== undefined && parsed.exp !== null) {
+      if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+        return null;
+      }
     }
     return parsed;
   } catch {

@@ -125,6 +125,27 @@ test('node-web pure-JS git sync API (independent from sharing)', async () => {
     const sharedRes = await req('/api/my/projects', { headers: auth });
     assert.equal(sharedRes.status, 200);
     assert.equal(sharedRes.body.projects.length, 0);
+
+    // 7. Verify auth tokens issued on register/login do not expire
+    const { signToken, verifyToken } = require('./src/auth');
+    const regPayload = verifyToken(token);
+    assert.ok(regPayload);
+    assert.equal(regPayload.exp, undefined);
+
+    const loginRes = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'sync@example.com', password: 'password123' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginPayload = verifyToken(loginRes.body.token);
+    assert.ok(loginPayload);
+    assert.equal(loginPayload.exp, undefined);
+
+    // Explicit expiresInMs still works and rejects expired tokens
+    const shortLived = signToken({ userId: 1, email: 'a@b.com' }, { expiresInMs: 60_000 });
+    assert.ok(verifyToken(shortLived));
+    const expiredToken = signToken({ userId: 1, email: 'a@b.com', exp: Date.now() - 1000 });
+    assert.equal(verifyToken(expiredToken), null);
   } finally {
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
