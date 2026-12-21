@@ -847,17 +847,32 @@ impl Render for ContainerTabView {
 
         let sections: Vec<(ContainerSection, &'static str)> = if is_project {
             vec![
-                (ContainerSection::Auth, "Auth"),
-                (ContainerSection::General, "Project Settings"),
-                (ContainerSection::DefaultHeaders, "Default Headers"),
-                (ContainerSection::YamlSpec, "YAML Document"),
-                (ContainerSection::Share, "Share"),
+                (ContainerSection::Auth, crate::i18n::t("auth")),
+                (
+                    ContainerSection::General,
+                    crate::i18n::t("project_settings_tab"),
+                ),
+                (
+                    ContainerSection::DefaultHeaders,
+                    crate::i18n::t("default_headers_tab"),
+                ),
+                (
+                    ContainerSection::YamlSpec,
+                    crate::i18n::t("yaml_document_tab"),
+                ),
+                (ContainerSection::Share, crate::i18n::t("share_tab")),
             ]
         } else {
             vec![
-                (ContainerSection::Auth, "Auth"),
-                (ContainerSection::General, "Folder Settings"),
-                (ContainerSection::YamlSpec, "YAML Document"),
+                (ContainerSection::Auth, crate::i18n::t("auth")),
+                (
+                    ContainerSection::General,
+                    crate::i18n::t("folder_settings_tab"),
+                ),
+                (
+                    ContainerSection::YamlSpec,
+                    crate::i18n::t("yaml_document_tab"),
+                ),
             ]
         };
 
@@ -888,7 +903,11 @@ impl Render for ContainerTabView {
                                     .with_variant(TagVariant::Secondary)
                                     .outline()
                                     .small()
-                                    .child(if is_project { "PROJECT" } else { "FOLDER" }),
+                                    .child(if is_project {
+                                        crate::i18n::t("container_project_badge")
+                                    } else {
+                                        crate::i18n::t("container_folder_badge")
+                                    }),
                             )
                             .child(
                                 div()
@@ -915,7 +934,11 @@ impl Render for ContainerTabView {
                                     .primary()
                                     .small()
                                     .icon(Icon::new(LucideIcon::Save))
-                                    .label(if self.dirty { "Save*" } else { "Save" })
+                                    .label(if self.dirty {
+                                        format!("{}*", crate::i18n::t("save"))
+                                    } else {
+                                        crate::i18n::t("save").to_string()
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save(cx);
                                     })),
@@ -960,9 +983,9 @@ impl Render for ContainerTabView {
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
                                         .child(if is_project {
-                                            "Project authentication is inherited by folders and requests set to \"Inherit from parent\"."
+                                            crate::i18n::t("project_auth_hint")
                                         } else {
-                                            "Folder authentication overrides parent auth for child folders and requests set to \"Inherit from parent\"."
+                                            crate::i18n::t("folder_auth_hint")
                                         }),
                                 )
                                 .child(self.auth_editor.clone()),

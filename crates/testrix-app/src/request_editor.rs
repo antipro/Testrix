@@ -378,7 +378,7 @@ impl RequestTabView {
         let description_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)
-                .placeholder("Describe this endpoint…")
+                .placeholder(crate::i18n::t("description_placeholder"))
                 .default_value(doc.description.clone())
         });
 
@@ -392,6 +392,7 @@ impl RequestTabView {
                 window,
                 cx,
             )
+            .with_add_label_i18n_key("add_param")
             .with_variable_validation(active_env.clone())
         });
         let initial_path_params = merge_path_param_rows(&doc.request.url, &doc.request.path_params);
@@ -405,6 +406,7 @@ impl RequestTabView {
                 window,
                 cx,
             )
+            .with_add_label_i18n_key("add_path_var")
             .with_variable_validation(active_env.clone())
         });
         let headers_table = cx.new(|cx| {
@@ -417,6 +419,7 @@ impl RequestTabView {
                 window,
                 cx,
             )
+            .with_add_label_i18n_key("add_header")
             .with_name_suggestions(common_http_header_options(), window, cx)
             .with_variable_validation(active_env.clone())
         });
@@ -1502,7 +1505,11 @@ impl RequestTabView {
                                     })
                                     .outline()
                                     .small()
-                                    .child(format!("Auth: {}", resolved_auth.summary())),
+                                    .child(format!(
+                                        "{}: {}",
+                                        crate::i18n::t("auth_label"),
+                                        crate::i18n::format_resolved_auth(&resolved_auth)
+                                    )),
                             ),
                     )
                     .child(
@@ -1888,9 +1895,9 @@ impl RequestTabView {
                     .child({
                         let body_meta_count = count_meta_fields(&self.body_meta.fields);
                         let meta_label = if body_meta_count > 0 {
-                            format!("Meta Info ({body_meta_count})")
+                            format!("{} ({body_meta_count})", crate::i18n::t("meta_info"))
                         } else {
-                            "Meta Info".to_string()
+                            crate::i18n::t("meta_info").to_string()
                         };
                         h_flex()
                             .gap_1()
@@ -2350,18 +2357,18 @@ impl RequestTabView {
             Form::new()
                 .child(
                     Field::new()
-                        .label("Request Name")
+                        .label(crate::i18n::t("request_name"))
                         .child(Input::new(&self.name_input).small()),
                 )
                 .child(
                     Field::new()
-                        .label("Timeout (ms)")
+                        .label(crate::i18n::t("timeout_ms"))
                         .child(Input::new(&self.timeout_input).small().w(px(160.))),
                 )
                 .child(
                     Field::new().label_indent(false).child(
                         Switch::new(SharedString::from(format!("follow-redir-{id_base}")))
-                            .label("Follow HTTP redirects")
+                            .label(crate::i18n::t("follow_http_redirects"))
                             .checked(self.follow_redirects)
                             .on_change(cx.listener(|this, next, window, cx| {
                                 this.follow_redirects = *next;
@@ -2372,7 +2379,7 @@ impl RequestTabView {
                 .child(
                     Field::new().label_indent(false).child(
                         Switch::new(SharedString::from(format!("verify-tls-{id_base}")))
-                            .label("Verify TLS certificates")
+                            .label(crate::i18n::t("verify_tls_certs"))
                             .checked(self.verify_tls)
                             .on_change(cx.listener(|this, next, window, cx| {
                                 this.verify_tls = *next;
@@ -2382,7 +2389,7 @@ impl RequestTabView {
                 )
                 .child(
                     Field::new()
-                        .label("Description")
+                        .label(crate::i18n::t("description"))
                         .child(Textarea::new(&self.description_input)),
                 ),
         )
@@ -2767,12 +2774,16 @@ impl RequestTabView {
             ),
             _ => crate::i18n::t("headers").to_string(),
         };
-        let examples_label = format!("Examples ({})", self.response_examples.len());
+        let examples_label = format!(
+            "{} ({})",
+            crate::i18n::t("examples"),
+            self.response_examples.len()
+        );
         let meta_count = count_meta_fields(&self.response_meta.fields);
         let meta_label = if meta_count > 0 {
-            format!("Meta Info ({meta_count})")
+            format!("{} ({meta_count})", crate::i18n::t("meta_info"))
         } else {
-            "Meta Info".to_string()
+            crate::i18n::t("meta_info").to_string()
         };
 
         v_flex()
@@ -2909,7 +2920,7 @@ impl RequestTabView {
                     }))
                     .child(Tab::new().label(crate::i18n::t("body")))
                     .child(Tab::new().label(headers_label))
-                    .child(Tab::new().label("Effective Request"))
+                    .child(Tab::new().label(crate::i18n::t("effective_request")))
                     .child(Tab::new().label(examples_label))
                     .child(Tab::new().label(meta_label)),
             )
@@ -3471,7 +3482,7 @@ impl RequestTabView {
                                 .outline()
                                 .xsmall()
                                 .icon(Icon::new(LucideIcon::Sparkles))
-                                .label("Extract Current")
+                                .label(crate::i18n::t("extract_current"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.extract_current_body_meta(window, cx);
                                 })),
@@ -3484,7 +3495,7 @@ impl RequestTabView {
                                     .outline()
                                     .xsmall()
                                     .icon(IconName::Delete)
-                                    .label("Clear")
+                                    .label(crate::i18n::t("clear"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.body_meta.clear();
                                         this.sync_meta_desc_inputs(true, window, cx);
@@ -3544,7 +3555,7 @@ impl RequestTabView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Extracted response schema tree (JSON / XML) with editable descriptions"),
+                            .child(crate::i18n::t("response_meta_desc")),
                     )
                     .child(
                         h_flex()
@@ -3557,7 +3568,7 @@ impl RequestTabView {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(LucideIcon::Sparkles))
-                                    .label("Extract Current")
+                                    .label(crate::i18n::t("extract_current"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let RequestExecutionState::Completed(snapshot) =
                                             &this.execution
@@ -3597,7 +3608,7 @@ impl RequestTabView {
                                     .outline()
                                     .xsmall()
                                     .icon(IconName::RefreshCw)
-                                    .label("Merge Examples")
+                                    .label(crate::i18n::t("merge_examples"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.merge_all_examples_into_meta(window, cx);
                                     })),
@@ -3611,7 +3622,7 @@ impl RequestTabView {
                                     .outline()
                                     .xsmall()
                                     .icon(IconName::Delete)
-                                    .label("Clear")
+                                    .label(crate::i18n::t("clear"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.response_meta.clear();
                                         this.sync_meta_desc_inputs(false, window, cx);
@@ -3632,13 +3643,13 @@ impl RequestTabView {
                             div()
                                 .text_sm()
                                 .font_medium()
-                                .child("No Response Meta Info"),
+                                .child(crate::i18n::t("no_response_meta_info")),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Save a JSON or XML response as an example, or click \"Extract Current\" on a JSON/XML response."),
+                                .child(crate::i18n::t("no_response_meta_hint")),
                         ),
                 )
             })

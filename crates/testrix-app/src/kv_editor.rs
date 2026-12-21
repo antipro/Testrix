@@ -89,6 +89,7 @@ pub(crate) struct KeyValueTable {
     name_placeholder: SharedString,
     value_placeholder: SharedString,
     add_label: SharedString,
+    add_label_i18n_key: Option<&'static str>,
     name_suggestions: Vec<ComboboxOption>,
     validate_variables: bool,
     active_env: Option<EnvironmentDoc>,
@@ -99,6 +100,11 @@ pub(crate) struct KeyValueTable {
 impl EventEmitter<TableChangeEvent> for KeyValueTable {}
 
 impl KeyValueTable {
+    pub(crate) fn with_add_label_i18n_key(mut self, key: &'static str) -> Self {
+        self.add_label_i18n_key = Some(key);
+        self
+    }
+
     pub(crate) fn new(
         id_prefix: impl Into<SharedString>,
         name_placeholder: impl Into<SharedString>,
@@ -113,6 +119,7 @@ impl KeyValueTable {
             name_placeholder: name_placeholder.into(),
             value_placeholder: value_placeholder.into(),
             add_label: add_label.into(),
+            add_label_i18n_key: None,
             name_suggestions: Vec::new(),
             validate_variables: false,
             active_env: None,
@@ -443,7 +450,11 @@ impl Render for KeyValueTable {
                         .outline()
                         .small()
                         .icon(IconName::Plus)
-                        .label(self.add_label.clone())
+                        .label(
+                            self.add_label_i18n_key
+                                .map(|k| SharedString::from(crate::i18n::t(k)))
+                                .unwrap_or_else(|| self.add_label.clone()),
+                        )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.add_empty_row(window, cx);
                         })),

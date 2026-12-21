@@ -174,9 +174,17 @@ pub(crate) struct ExplorerPanel {
 impl EventEmitter<ExplorerEvent> for ExplorerPanel {}
 
 impl ExplorerPanel {
+    pub(crate) fn refresh_i18n(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |state, cx| {
+            state.set_placeholder(crate::i18n::t("explorer_search_placeholder"), window, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Quick search requests, URLs, methods…")
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::t("explorer_search_placeholder"))
         });
         let rename_input = cx.new(|cx| InputState::new(window, cx));
         let tree_state = cx.new(|cx| TreeState::new(cx));

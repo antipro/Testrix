@@ -34,11 +34,11 @@ pub(crate) enum AuthModeChoice {
 impl AuthModeChoice {
     fn label(self) -> &'static str {
         match self {
-            Self::Inherit => "Inherit from parent",
-            Self::None => "No Auth",
-            Self::Bearer => "Bearer Token",
-            Self::Basic => "Basic Auth",
-            Self::ApiKey => "API Key",
+            Self::Inherit => crate::i18n::t("auth_inherit"),
+            Self::None => crate::i18n::t("auth_none"),
+            Self::Bearer => crate::i18n::t("auth_bearer"),
+            Self::Basic => crate::i18n::t("auth_basic"),
+            Self::ApiKey => crate::i18n::t("auth_api_key"),
         }
     }
 
@@ -358,7 +358,7 @@ impl AuthEditor {
 
         let env_ref = self.active_env.as_ref();
         let effective_preview = match &resolved.effective {
-            EffectiveAuth::None => "No authentication headers will be sent.".to_string(),
+            EffectiveAuth::None => crate::i18n::t("auth_no_headers_sent").to_string(),
             EffectiveAuth::Bearer { token, prefix } => {
                 let rendered = interpolate_template(token, env_ref).rendered;
                 let masked = mask_secret(&rendered);
@@ -407,12 +407,19 @@ impl AuthEditor {
                                 div()
                                     .text_sm()
                                     .font_semibold()
-                                    .child(format!("Effective: {}", resolved.summary())),
+                                    .child(format!(
+                                        "{}: {}",
+                                        crate::i18n::t("auth_effective_prefix"),
+                                        crate::i18n::format_resolved_auth(resolved)
+                                    )),
                             ),
                     )
                     .when(is_inherited, |this| {
                         this.when_some(source_node.clone(), |this, src| {
-                            let label = format!("Edit {} Auth", src.kind_label());
+                            let label = crate::i18n::t("auth_edit_source").replace(
+                                "{kind}",
+                                crate::i18n::auth_node_kind_label(&src),
+                            );
                             this.child(
                                 Button::new(format!("{}-edit-parent-auth", self.id_prefix))
                                     .outline()
@@ -457,9 +464,9 @@ impl AuthEditor {
                                     .small()
                                     .child(format!(
                                         "{} \"{}\" ({})",
-                                        step.node.kind_label(),
+                                        crate::i18n::auth_node_kind_label(&step.node),
                                         step.node.name(),
-                                        step.configured.mode_label()
+                                        crate::i18n::auth_config_mode_label(&step.configured)
                                     )),
                             )
                     }),
@@ -486,7 +493,7 @@ impl Render for AuthEditor {
                             .text_sm()
                             .font_medium()
                             .child(Icon::new(auth_icon(&self.snapshot(cx))).small())
-                            .child("Auth Type"),
+                            .child(crate::i18n::t("auth_type")),
                     )
                     .child(
                         div().w(px(240.)).flex_none().child(

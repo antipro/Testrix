@@ -1637,6 +1637,7 @@ impl PackageTabView {
                 window,
                 cx,
             )
+            .with_add_label_i18n_key("add_param")
             .with_variable_validation(active_env.clone())
         });
         let path_table = cx.new(|cx| {

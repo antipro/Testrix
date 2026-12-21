@@ -753,6 +753,9 @@ impl TestrixApp {
             |this, _, event: &SelectEvent<Vec<LanguageOption>>, window, cx| {
                 if let SelectEvent::Confirm(Some(lang)) = event {
                     crate::i18n::set_language(*lang);
+                    for pane in &this.sidebar_panes {
+                        pane.update(cx, |p, cx| p.refresh_i18n(window, cx));
+                    }
                     let _ = save_config_preferences(
                         this.remember_open_tabs,
                         this.remember_responses,
@@ -4430,25 +4433,25 @@ impl TestrixApp {
                                 .gap_1()
                                 .child(nav_item(
                                     "pref-nav-general",
-                                    "General",
+                                    crate::i18n::t("pref_general"),
                                     PreferencesSection::General,
                                     app_entity.clone(),
                                 ))
                                 .child(nav_item(
                                     "pref-nav-appearance",
-                                    "Appearance",
+                                    crate::i18n::t("pref_appearance"),
                                     PreferencesSection::Appearance,
                                     app_entity.clone(),
                                 ))
                                 .child(nav_item(
                                     "pref-nav-keybindings",
-                                    "Keybindings",
+                                    crate::i18n::t("pref_keybindings"),
                                     PreferencesSection::Keybindings,
                                     app_entity.clone(),
                                 ))
                                 .child(nav_item(
                                     "pref-nav-share",
-                                    "Share & Sync",
+                                    crate::i18n::t("pref_share_sync"),
                                     PreferencesSection::ShareSync,
                                     app_entity.clone(),
                                 )),
@@ -5241,7 +5244,7 @@ impl TestrixApp {
                                             div()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
-                                                .child("YAML-First Desktop API Workbench"),
+                                                .child(crate::i18n::t("about_tagline")),
                                         ),
                                 ),
                         )
@@ -7397,7 +7400,13 @@ impl Render for TestrixApp {
                     self.workspace
                         .find_project(&pid)
                         .and_then(|p| resolve_request_auth(p, &req_id).ok())
-                        .map(|r| format!("Auth: {}", r.summary()))
+                        .map(|r| {
+                            format!(
+                                "{}: {}",
+                                crate::i18n::t("auth_label"),
+                                crate::i18n::format_resolved_auth(&r)
+                            )
+                        })
                 }
                 WorkbenchTab::Container(_) | WorkbenchTab::Package(_) => None,
             })
@@ -7521,11 +7530,15 @@ impl Render for TestrixApp {
                                         .xsmall()
                                         .icon(LucideIcon::Globe)
                                         .label(if self.active_shares.is_empty() {
-                                            "Shares".to_string()
+                                            crate::i18n::t("shares").to_string()
                                         } else {
-                                            format!("Shares ({})", self.active_shares.len())
+                                            format!(
+                                                "{} ({})",
+                                                crate::i18n::t("shares"),
+                                                self.active_shares.len()
+                                            )
                                         })
-                                        .tooltip("View and revoke active shares")
+                                        .tooltip(crate::i18n::t("shares_tooltip"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_shares_dialog(window, cx);
                                         })),
@@ -7591,11 +7604,11 @@ impl Render for TestrixApp {
                                         .xsmall()
                                         .icon(LucideIcon::GitMerge)
                                         .label(if self.sync_in_progress {
-                                            "Syncing…"
+                                            crate::i18n::t("syncing")
                                         } else {
-                                            "Sync"
+                                            crate::i18n::t("sync")
                                         })
-                                        .tooltip("Bidirectional Git Sync & Merge with node-web")
+                                        .tooltip(crate::i18n::t("sync_tooltip"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_git_sync_dialog(window, cx);
                                         })),
@@ -7666,10 +7679,9 @@ impl Render for TestrixApp {
             .child(
                 StatusBar::new()
                     .left(format!(
-                        "{} · {} project(s), {} request(s)",
+                        "{} · {}",
                         self.workspace_dir.display(),
-                        project_count,
-                        total_requests
+                        crate::i18n::format_workspace_summary(project_count, total_requests)
                     ))
                     .when(self.share_sync_count > 0, |sb| {
                         sb.right(
@@ -7688,7 +7700,7 @@ impl Render for TestrixApp {
                         )
                     })
                     .right(active_auth_summary)
-                    .right(format!("Profile: {active_env_name}")),
+                    .right(format!("{}: {active_env_name}", crate::i18n::t("profile"))),
             )
     }
 }

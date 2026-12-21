@@ -33,9 +33,9 @@ impl SidebarViewMode {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Explorer => "Explorer",
-            Self::History => "History",
-            Self::Set => "Package",
+            Self::Explorer => crate::i18n::t("explorer"),
+            Self::History => crate::i18n::t("history"),
+            Self::Set => crate::i18n::t("package"),
         }
     }
 
@@ -117,6 +117,13 @@ impl SidebarPane {
             self.can_close = can_close;
             cx.notify();
         }
+    }
+
+    pub(crate) fn refresh_i18n(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer.update(cx, |panel, cx| {
+            panel.refresh_i18n(window, cx);
+        });
+        cx.notify();
     }
 
     pub(crate) fn sync_data(
