@@ -27,7 +27,7 @@ use gpui_kit::{
         form::{Field, Form},
         h_flex,
         input::{Input, InputEvent, InputState, Replace, Search, Textarea, TextareaState},
-        menu::{ContextMenuExt as _, PopupMenuItem},
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
         resizable::{h_resizable, resizable_panel, v_resizable},
         select::{Select, SelectEvent, SelectItem, SelectState},
         spinner::Spinner,
@@ -416,6 +416,10 @@ impl TestrixApp {
             }
         };
 
+        let cfg = init_or_load_config().unwrap_or_default();
+        let initial_lang = crate::i18n::AppLanguage::from_code(&cfg.language);
+        crate::i18n::set_language(initial_lang);
+
         let runner = HttpRunner::new().expect("failed to initialize HTTP runner");
         let saved_pane_modes = load_workspace_sidebar_panes(&workspace.root_dir);
         let sidebar_panes: Vec<Entity<SidebarPane>> = if saved_pane_modes.is_empty() {
@@ -441,9 +445,6 @@ impl TestrixApp {
         let (profile_items, selected_ix) = build_profile_options(&workspace);
         let profile_select = cx.new(|cx| SelectState::new(profile_items, selected_ix, window, cx));
 
-        let cfg = init_or_load_config().unwrap_or_default();
-        let initial_lang = crate::i18n::AppLanguage::from_code(&cfg.language);
-        crate::i18n::set_language(initial_lang);
         let language_items: Vec<LanguageOption> = crate::i18n::AppLanguage::ALL
             .iter()
             .copied()
@@ -4636,13 +4637,13 @@ impl TestrixApp {
                                                         div()
                                                             .text_sm()
                                                             .font_medium()
-                                                            .child("Theme"),
+                                                            .child(crate::i18n::t("theme")),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_xs()
                                                             .text_color(cx.theme().muted_foreground)
-                                                            .child("Switch between Light and Dark appearance"),
+                                                            .child(crate::i18n::t("theme_desc")),
                                                     ),
                                             )
                                             .child(
@@ -4652,7 +4653,7 @@ impl TestrixApp {
                                                         Button::new("pref-theme-light")
                                                             .small()
                                                             .icon(IconName::Sun)
-                                                            .label("Light")
+                                                            .label(crate::i18n::t("theme_light"))
                                                             .when(!is_dark, |b| b.primary())
                                                             .when(is_dark, |b| b.outline())
                                                             .on_click(move |_, window, cx| {
@@ -4666,7 +4667,7 @@ impl TestrixApp {
                                                         Button::new("pref-theme-dark")
                                                             .small()
                                                             .icon(IconName::Moon)
-                                                            .label("Dark")
+                                                            .label(crate::i18n::t("theme_dark"))
                                                             .when(is_dark, |b| b.primary())
                                                             .when(!is_dark, |b| b.outline())
                                                             .on_click(move |_, window, cx| {
@@ -4691,13 +4692,13 @@ impl TestrixApp {
                                                         div()
                                                             .text_sm()
                                                             .font_medium()
-                                                            .child("UI Font Size"),
+                                                            .child(crate::i18n::t("ui_font_size")),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_xs()
                                                             .text_color(cx.theme().muted_foreground)
-                                                            .child("Controls overall interface text size (default: Small)"),
+                                                            .child(crate::i18n::t("ui_font_size_desc")),
                                                     ),
                                             )
                                             .child(
@@ -4706,7 +4707,7 @@ impl TestrixApp {
                                                     .child(
                                                         Button::new("pref-ui-font-small")
                                                             .small()
-                                                            .label("Small")
+                                                            .label(crate::i18n::t("ui_font_small"))
                                                             .when(ui_font_size == UiFontSize::Small, |b| b.primary())
                                                             .when(ui_font_size != UiFontSize::Small, |b| b.outline())
                                                             .on_click(move |_, window, cx| {
@@ -4719,7 +4720,7 @@ impl TestrixApp {
                                                     .child(
                                                         Button::new("pref-ui-font-large")
                                                             .small()
-                                                            .label("Large")
+                                                            .label(crate::i18n::t("ui_font_large"))
                                                             .when(ui_font_size == UiFontSize::Large, |b| b.primary())
                                                             .when(ui_font_size != UiFontSize::Large, |b| b.outline())
                                                             .on_click(move |_, window, cx| {
@@ -4744,13 +4745,13 @@ impl TestrixApp {
                                                         div()
                                                             .text_sm()
                                                             .font_medium()
-                                                            .child("Editor Font Size"),
+                                                            .child(crate::i18n::t("editor_font_size")),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_xs()
                                                             .text_color(cx.theme().muted_foreground)
-                                                            .child("Request Body, Response Body, and Post-Script"),
+                                                            .child(crate::i18n::t("editor_font_size_desc")),
                                                     ),
                                             )
                                             .child(
@@ -4795,7 +4796,7 @@ impl TestrixApp {
                                                         Button::new("pref-editor-font-reset")
                                                             .small()
                                                             .ghost()
-                                                            .label("Reset")
+                                                            .label(crate::i18n::t("reset"))
                                                             .disabled(editor_font_size == 13)
                                                             .on_click(move |_, window, cx| {
                                                                 app_ed_reset.update(cx, |this, cx| {
@@ -4820,20 +4821,20 @@ impl TestrixApp {
                                                         div()
                                                             .text_sm()
                                                             .font_semibold()
-                                                            .child("Keyboard Shortcuts"),
+                                                            .child(crate::i18n::t("keyboard_shortcuts")),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_xs()
                                                             .text_color(cx.theme().muted_foreground)
-                                                            .child("Use modifiers like cmd-s, ctrl-shift-f, alt-enter"),
+                                                            .child(crate::i18n::t("keyboard_shortcuts_desc")),
                                                     ),
                                             )
                                             .child(
                                                 Button::new("pref-keymap-reset-all")
                                                     .small()
                                                     .outline()
-                                                    .label("Reset All")
+                                                    .label(crate::i18n::t("reset_all"))
                                                     .disabled(custom_key_bindings.is_empty())
                                                     .on_click(move |_, window, cx| {
                                                         for (id, input) in &keymap_inputs_for_reset {
@@ -4889,13 +4890,13 @@ impl TestrixApp {
                                                         div()
                                                             .text_sm()
                                                             .font_medium()
-                                                            .child(spec.label),
+                                                            .child(crate::i18n::shortcut_label(spec.id, spec.label)),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_xs()
                                                             .text_color(cx.theme().muted_foreground)
-                                                            .child(spec.description),
+                                                            .child(crate::i18n::shortcut_desc(spec.id, spec.description)),
                                                     ),
                                             )
                                             .child(
@@ -4914,7 +4915,7 @@ impl TestrixApp {
                                                         )))
                                                         .small()
                                                         .outline()
-                                                        .label("Apply")
+                                                        .label(crate::i18n::t("apply"))
                                                         .on_click(move |_, window, cx| {
                                                             let raw = input_apply.read(cx).value().to_string();
                                                             match validate_shortcut(&raw) {
@@ -4947,7 +4948,7 @@ impl TestrixApp {
                                                         )))
                                                         .small()
                                                         .ghost()
-                                                        .label("Reset")
+                                                        .label(crate::i18n::t("reset"))
                                                         .disabled(!is_custom)
                                                         .on_click(move |_, window, cx| {
                                                             input_reset.update(cx, |st, cx| {
@@ -4978,16 +4979,19 @@ impl TestrixApp {
                                             div()
                                                 .text_sm()
                                                 .font_semibold()
-                                                .child("Testrix Share Server Account"),
+                                                .child(crate::i18n::t("share_server_account")),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child(if is_logged_in {
-                                                    format!("Signed in as {}", share_state.share_email)
+                                                    crate::i18n::t("signed_in_as").replace(
+                                                        "{email}",
+                                                        &share_state.share_email,
+                                                    )
                                                 } else {
-                                                    "Not signed in".to_string()
+                                                    crate::i18n::t("not_signed_in").to_string()
                                                 }),
                                         ),
                                 )
@@ -5009,7 +5013,11 @@ impl TestrixApp {
                                             Button::new("pref-share-login-btn")
                                                 .small()
                                                 .primary()
-                                                .label(if is_logged_in { "Re-login" } else { "Login" })
+                                                .label(if is_logged_in {
+                                                    crate::i18n::t("relogin")
+                                                } else {
+                                                    crate::i18n::t("login")
+                                                })
                                                 .on_click(move |_, window, cx| {
                                                     let server_url = srv_for_login.read(cx).value().trim().to_string();
                                                     let email = email_for_login.read(cx).value().trim().to_string();
@@ -5069,7 +5077,7 @@ impl TestrixApp {
                                                 Button::new("pref-share-logout-btn")
                                                     .small()
                                                     .outline()
-                                                    .label("Logout")
+                                                    .label(crate::i18n::t("logout"))
                                                     .on_click(move |_, window, cx| {
                                                         app_logout.update(cx, |this, cx| {
                                                             this.confirm_logout_with_cloud_cleanup(window, cx);
@@ -5089,7 +5097,7 @@ impl TestrixApp {
                                     div()
                                         .text_sm()
                                         .font_semibold()
-                                        .child("Cloudflare R2 Storage"),
+                                        .child(crate::i18n::t("cloudflare_r2_storage")),
                                 )
                                 .child(
                                     v_flex()
@@ -5108,7 +5116,7 @@ impl TestrixApp {
                                         Button::new("pref-cf-save-btn")
                                             .small()
                                             .outline()
-                                            .label("Save Cloudflare Settings")
+                                            .label(crate::i18n::t("save_cloudflare_settings"))
                                             .on_click(move |_, window, cx| {
                                                 let acc = cf_acc_save.read(cx).value().trim().to_string();
                                                 let bkt = cf_bkt_save.read(cx).value().trim().to_string();
@@ -5141,13 +5149,13 @@ impl TestrixApp {
                                     div()
                                         .text_sm()
                                         .font_semibold()
-                                        .child("Share Access Control"),
+                                        .child(crate::i18n::t("share_access_control")),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child("Optional access token required to view your shared project on Testrix Server or Cloudflare Pages."),
+                                        .child(crate::i18n::t("share_access_control_desc")),
                                 )
                                 .child(Input::new(&access_token_input).small())
                                 .child(
@@ -5155,7 +5163,7 @@ impl TestrixApp {
                                         Button::new("pref-access-save-btn")
                                             .small()
                                             .outline()
-                                            .label("Save Access Token")
+                                            .label(crate::i18n::t("save_access_token"))
                                             .on_click(move |_, window, cx| {
                                                 let access_tok = access_tok_for_save.read(cx).value().trim().to_string();
                                                 app_access.update(cx, |this, cx| {
@@ -7623,6 +7631,58 @@ impl Render for TestrixApp {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_env_sheet(window, cx);
                                         })),
+                                )
+                                .child({
+                                    let app_for_import = cx.entity();
+                                    Button::new("top-bar-import-menu")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(LucideIcon::Upload)
+                                        .tooltip(crate::i18n::t("import_menu"))
+                                        .dropdown_menu(move |menu, _, _| {
+                                            let a1 = app_for_import.clone();
+                                            let a2 = app_for_import.clone();
+                                            let a3 = app_for_import.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(crate::i18n::t("import_openapi"))
+                                                    .icon(LucideIcon::FileUp)
+                                                    .on_click(move |_, window, cx| {
+                                                        a1.update(cx, |this, cx| {
+                                                            this.prompt_import_openapi(window, cx);
+                                                        });
+                                                    }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(crate::i18n::t(
+                                                    "import_postman_zip",
+                                                ))
+                                                .icon(LucideIcon::FolderArchive)
+                                                .on_click(move |_, window, cx| {
+                                                    a2.update(cx, |this, cx| {
+                                                        this.prompt_import_postman_zip(window, cx);
+                                                    });
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(crate::i18n::t("import_apifox"))
+                                                    .icon(LucideIcon::Braces)
+                                                    .on_click(move |_, window, cx| {
+                                                        a3.update(cx, |this, cx| {
+                                                            this.prompt_import_apifox(window, cx);
+                                                        });
+                                                    }),
+                                            )
+                                        })
+                                })
+                                .child(
+                                    Button::new("top-bar-reload-btn")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::RefreshCw)
+                                        .tooltip(crate::i18n::t("reload_disk"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reload_workspace(window, cx);
+                                        })),
                                 ),
                         ),
                 ),
@@ -7944,10 +8004,10 @@ impl TestrixApp {
                                     .with_variant(EmptyMediaVariant::Icon)
                                     .child(Icon::new(LucideIcon::SendHorizontal)),
                             )
-                            .title(EmptyTitle::new().child("No request selected"))
+                            .title(EmptyTitle::new().child(crate::i18n::t("no_request_selected")))
                             .description(
                                 EmptyDescription::new().child(
-                                    "Pick a request from the explorer on the right or create a new YAML HTTP request.",
+                                    crate::i18n::t("no_request_selected_hint"),
                                 ),
                             ),
                     )
@@ -7957,7 +8017,7 @@ impl TestrixApp {
                                 .primary()
                                 .small()
                                 .icon(IconName::Plus)
-                                .label("New Request…")
+                                .label(crate::i18n::t("new_request_ellipsis"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(proj) = this.workspace.active_project() {
                                         this.open_new_request_dialog(

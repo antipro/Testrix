@@ -302,7 +302,7 @@ impl KeyValueTable {
         });
         let description = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Description")
+                .placeholder(crate::i18n::t("description"))
                 .default_value(item.description.clone())
         });
 
@@ -352,7 +352,7 @@ impl Render for KeyValueTable {
                     .child(div().w_6())
                     .child(div().flex_1().child(self.name_placeholder.clone()))
                     .child(div().flex_1().child(self.value_placeholder.clone()))
-                    .child(div().flex_1().child("Description"))
+                    .child(div().flex_1().child(crate::i18n::t("description")))
                     .child(div().w_8()),
             )
             .child(

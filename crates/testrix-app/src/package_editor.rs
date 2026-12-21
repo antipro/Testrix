@@ -1630,8 +1630,8 @@ impl PackageTabView {
         let params_table = cx.new(|cx| {
             KeyValueTable::new(
                 format!("dag-ov-params-{}", node.id),
-                "Param Name",
-                "Value",
+                crate::i18n::t("param_name"),
+                crate::i18n::t("value_label"),
                 "Add Param",
                 initial_params,
                 window,
@@ -2083,7 +2083,7 @@ impl PackageTabView {
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Float layer (does not modify base request)"),
+                                            .child(crate::i18n::t("float_layer_hint")),
                                     ),
                             ),
                     )
@@ -2096,7 +2096,7 @@ impl PackageTabView {
                                     Button::new("dag-drawer-open-base")
                                         .ghost()
                                         .xsmall()
-                                        .label("Open Base")
+                                        .label(crate::i18n::t("open_base"))
                                         .on_click(move |_, _, cx| {
                                             view_open_base.update(cx, |_, cx| {
                                                 cx.emit(PackageTabEvent::OpenRequest {
@@ -2111,7 +2111,7 @@ impl PackageTabView {
                                 Button::new("dag-drawer-reset")
                                     .ghost()
                                     .xsmall()
-                                    .label("Reset")
+                                    .label(crate::i18n::t("reset"))
                                     .disabled(!is_active_overridden)
                                     .on_click(move |_, window, cx| {
                                         view_reset.update(cx, |this, cx| {
@@ -2158,12 +2158,12 @@ impl PackageTabView {
                                     cx.notify();
                                 }
                             }))
-                            .child(Tab::new().label(label_for("Params", overrides.params.is_some())))
-                            .child(Tab::new().label(label_for("Path", overrides.path_params.is_some())))
-                            .child(Tab::new().label(label_for("Headers", overrides.headers.is_some())))
-                            .child(Tab::new().label(label_for("Body", overrides.body.is_some())))
-                            .child(Tab::new().label(label_for("Auth", overrides.auth.is_some())))
-                            .child(Tab::new().label(label_for("Post-Script", overrides.post_script.is_some()))),
+                            .child(Tab::new().label(label_for(crate::i18n::t("params"), overrides.params.is_some())))
+                            .child(Tab::new().label(label_for(crate::i18n::t("path_params"), overrides.path_params.is_some())))
+                            .child(Tab::new().label(label_for(crate::i18n::t("headers"), overrides.headers.is_some())))
+                            .child(Tab::new().label(label_for(crate::i18n::t("body"), overrides.body.is_some())))
+                            .child(Tab::new().label(label_for(crate::i18n::t("auth"), overrides.auth.is_some())))
+                            .child(Tab::new().label(label_for(crate::i18n::t("post_script"), overrides.post_script.is_some()))),
                     ),
             )
             .when(!thread_keys.is_empty(), |panel| {
@@ -2182,7 +2182,7 @@ impl PackageTabView {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("thread:"),
+                                .child(format!("{}:", crate::i18n::t("thread_label"))),
                         )
                         .children(thread_keys.iter().enumerate().map(|(ix, key)| {
                             let placeholder = format!("{{{{thread.{key}}}}}");
@@ -2611,7 +2611,7 @@ impl Render for PackageTabView {
                                     .primary()
                                     .small()
                                     .icon(Icon::new(LucideIcon::Save))
-                                    .label("Save")
+                                    .label(crate::i18n::t("save"))
                                     .disabled(!is_dirty || self.yaml_error.is_some())
                                     .on_click(move |_, _, cx| {
                                         view.update(cx, |this, cx| {

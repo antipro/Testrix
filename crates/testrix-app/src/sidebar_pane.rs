@@ -123,6 +123,12 @@ impl SidebarPane {
         self.explorer.update(cx, |panel, cx| {
             panel.refresh_i18n(window, cx);
         });
+        self.history.update(cx, |panel, cx| {
+            panel.refresh_i18n(window, cx);
+        });
+        self.sets.update(cx, |panel, cx| {
+            panel.refresh_i18n(window, cx);
+        });
         cx.notify();
     }
 

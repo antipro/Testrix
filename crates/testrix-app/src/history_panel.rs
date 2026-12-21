@@ -36,9 +36,17 @@ pub(crate) struct HistoryPanel {
 impl EventEmitter<HistoryPanelEvent> for HistoryPanel {}
 
 impl HistoryPanel {
+    pub(crate) fn refresh_i18n(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |state, cx| {
+            state.set_placeholder(crate::i18n::t("filter_history_placeholder"), window, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter history…"));
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::t("filter_history_placeholder"))
+        });
         let sub = cx.subscribe_in(
             &search_input,
             window,

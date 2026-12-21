@@ -89,9 +89,17 @@ pub(crate) struct SetsPanel {
 impl EventEmitter<SetsPanelEvent> for SetsPanel {}
 
 impl SetsPanel {
+    pub(crate) fn refresh_i18n(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |state, cx| {
+            state.set_placeholder(crate::i18n::t("filter_packages_placeholder"), window, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter packages…"));
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::t("filter_packages_placeholder"))
+        });
         let sub = cx.subscribe_in(
             &search_input,
             window,
