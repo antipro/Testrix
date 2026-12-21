@@ -424,9 +424,9 @@ impl ExplorerPanel {
                     .when(!self.sync_enabled, |b| b.ghost())
                     .icon(LucideIcon::ArrowLeftRight)
                     .tooltip(if self.sync_enabled {
-                        "Sync with active tab (On)"
+                        crate::i18n::t("sync_active_tab_on")
                     } else {
-                        "Sync with active tab (Off)"
+                        crate::i18n::t("sync_active_tab_off")
                     })
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(ExplorerEvent::ToggleSync);

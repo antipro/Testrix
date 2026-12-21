@@ -1637,6 +1637,7 @@ impl PackageTabView {
                 window,
                 cx,
             )
+            .with_column_i18n_keys("param_name", "value_label")
             .with_add_label_i18n_key("add_param")
             .with_variable_validation(active_env.clone())
         });
@@ -1650,6 +1651,8 @@ impl PackageTabView {
                 window,
                 cx,
             )
+            .with_column_i18n_keys("path_variable_label", "value_label")
+            .with_add_label_i18n_key("add_path_var")
             .with_variable_validation(active_env.clone())
         });
         let headers_table = cx.new(|cx| {
@@ -1662,6 +1665,8 @@ impl PackageTabView {
                 window,
                 cx,
             )
+            .with_column_i18n_keys("header_label", "value_label")
+            .with_add_label_i18n_key("add_header")
             .with_name_suggestions(common_http_header_options(), window, cx)
             .with_variable_validation(active_env.clone())
         });

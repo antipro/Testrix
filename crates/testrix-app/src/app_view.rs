@@ -754,6 +754,9 @@ impl TestrixApp {
             |this, _, event: &SelectEvent<Vec<LanguageOption>>, window, cx| {
                 if let SelectEvent::Confirm(Some(lang)) = event {
                     crate::i18n::set_language(*lang);
+                    this.env_editor.update(cx, |editor, cx| {
+                        editor.refresh_i18n(window, cx);
+                    });
                     for pane in &this.sidebar_panes {
                         pane.update(cx, |p, cx| p.refresh_i18n(window, cx));
                     }
@@ -3917,16 +3920,14 @@ impl TestrixApp {
             let path_ok = path_input.clone();
             let app_ok = app_entity.clone();
             dialog
-                .title("Workspace Directory")
+                .title(crate::i18n::t("workspace_dir_title"))
                 .w(px(520.))
                 .child(
                     v_flex().gap_2().child(
                         Form::new().child(
                             Field::new()
-                                .label("Workspace Path")
-                                .description(
-                                    "Saved in ~/.testrix/config.yaml; empty folders are seeded automatically.",
-                                )
+                                .label(crate::i18n::t("workspace_path_label"))
+                                .description(crate::i18n::t("workspace_path_desc"))
                                 .child(
                                     h_flex()
                                         .w_full()
@@ -3942,7 +3943,7 @@ impl TestrixApp {
                                             Button::new("workspace-browse-btn")
                                                 .outline()
                                                 .icon(LucideIcon::FolderOpen)
-                                                .label("Browse…")
+                                                .label(crate::i18n::t("browse_ellipsis"))
                                                 .on_click(move |_, window, cx| {
                                                     let prompt = cx.prompt_for_paths(PathPromptOptions {
                                                         files: false,
@@ -3997,14 +3998,14 @@ impl TestrixApp {
                         .child(
                             DialogClose::new().child(
                                 Button::new("workspace-cancel-btn")
-                                    .label("Cancel")
+                                    .label(crate::i18n::t("cancel"))
                                     .outline(),
                             ),
                         )
                         .child(
                             Button::new("workspace-apply-btn")
                                 .primary()
-                                .label("Switch Workspace")
+                                .label(crate::i18n::t("switch_workspace"))
                                 .on_click(move |_, window, cx| {
                                     let raw = path_ok.read(cx).value().trim().to_string();
                                     if raw.is_empty() {
@@ -4124,7 +4125,7 @@ impl TestrixApp {
             let app_for_revoke = app_entity.clone();
 
             dialog
-                .title("Active Shares")
+                .title(crate::i18n::t("active_shares"))
                 .width(px(580.))
                 .child(
                     v_flex()
@@ -4171,7 +4172,9 @@ impl TestrixApp {
                                                         .with_variant(TagVariant::Secondary)
                                                         .outline()
                                                         .small()
-                                                        .child(share.channel.label()),
+                                                        .child(crate::i18n::share_channel_label(
+                                                            share.channel,
+                                                        )),
                                                 ),
                                         )
                                         .child(
@@ -4181,7 +4184,7 @@ impl TestrixApp {
                                                     Button::new(format!("copy-active-share-{}", share.id))
                                                         .xsmall()
                                                         .outline()
-                                                        .label("Copy URL")
+                                                        .label(crate::i18n::t("copy_url"))
                                                         .on_click(move |_, window, cx| {
                                                             cx.write_to_clipboard(
                                                                 ClipboardItem::new_string(
@@ -4198,7 +4201,7 @@ impl TestrixApp {
                                                     Button::new(format!("revoke-share-{}", share.id))
                                                         .xsmall()
                                                         .danger()
-                                                        .label("Revoke")
+                                                        .label(crate::i18n::t("revoke"))
                                                         .on_click(move |_, window, cx| {
                                                             let id = share_id.clone();
                                                             app_revoke.update(cx, |this, cx| {
@@ -4217,7 +4220,11 @@ impl TestrixApp {
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(format!("Target: {}", share.target_info)),
+                                        .child(format!(
+                                            "{}: {}",
+                                            crate::i18n::t("target_label"),
+                                            share.target_info
+                                        )),
                                 )
                         })),
                 )
@@ -6652,7 +6659,7 @@ impl TestrixApp {
         });
         window.open_sheet_at(Placement::Right, cx, move |sheet, _, _| {
             sheet
-                .title("Profiles & Environment Variables")
+                .title(crate::i18n::t("profiles_and_env_vars"))
                 .size(px(640.))
                 .overlay_closable(false)
                 .child(div().size_full().p_4().child(env_editor.clone()))
@@ -7627,7 +7634,7 @@ impl Render for TestrixApp {
                                         .xsmall()
                                         .icon(LucideIcon::SlidersHorizontal)
                                         .label(format!("{} ({enabled_var_count})", crate::i18n::t("env_vars")))
-                                        .tooltip("Manage profiles and environment variables")
+                                        .tooltip(crate::i18n::t("env_vars_tooltip"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_env_sheet(window, cx);
                                         })),

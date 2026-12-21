@@ -226,7 +226,7 @@ impl Render for SidebarPane {
                                 .ghost()
                                 .xsmall()
                                 .icon(LucideIcon::CircleChevronDown)
-                                .tooltip("Switch view")
+                                .tooltip(crate::i18n::t("switch_view_tooltip"))
                                 .dropdown_menu(move |mut menu, _, _| {
                                     for mode in SidebarViewMode::ALL {
                                         let v = view.clone();
@@ -262,7 +262,7 @@ impl Render for SidebarPane {
                                 .ghost()
                                 .xsmall()
                                 .icon(LucideIcon::SeparatorHorizontal)
-                                .tooltip("Split pane vertically")
+                                .tooltip(crate::i18n::t("split_pane_vertically"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(SidebarPaneEvent::SplitRequested(
                                         pane_id_split.clone(),
@@ -278,7 +278,7 @@ impl Render for SidebarPane {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Close))
-                                    .tooltip("Close pane")
+                                    .tooltip(crate::i18n::t("close_pane"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(SidebarPaneEvent::CloseRequested(
                                             pane_id_close.clone(),

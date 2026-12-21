@@ -88,6 +88,8 @@ pub(crate) struct KeyValueTable {
     id_prefix: SharedString,
     name_placeholder: SharedString,
     value_placeholder: SharedString,
+    name_i18n_key: Option<&'static str>,
+    value_i18n_key: Option<&'static str>,
     add_label: SharedString,
     add_label_i18n_key: Option<&'static str>,
     name_suggestions: Vec<ComboboxOption>,
@@ -105,6 +107,16 @@ impl KeyValueTable {
         self
     }
 
+    pub(crate) fn with_column_i18n_keys(
+        mut self,
+        name_key: &'static str,
+        value_key: &'static str,
+    ) -> Self {
+        self.name_i18n_key = Some(name_key);
+        self.value_i18n_key = Some(value_key);
+        self
+    }
+
     pub(crate) fn new(
         id_prefix: impl Into<SharedString>,
         name_placeholder: impl Into<SharedString>,
@@ -118,6 +130,8 @@ impl KeyValueTable {
             id_prefix: id_prefix.into(),
             name_placeholder: name_placeholder.into(),
             value_placeholder: value_placeholder.into(),
+            name_i18n_key: None,
+            value_i18n_key: None,
             add_label: add_label.into(),
             add_label_i18n_key: None,
             name_suggestions: Vec::new(),
@@ -350,8 +364,20 @@ impl Render for KeyValueTable {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(div().w_6())
-                    .child(div().flex_1().child(self.name_placeholder.clone()))
-                    .child(div().flex_1().child(self.value_placeholder.clone()))
+                    .child(
+                        div().flex_1().child(
+                            self.name_i18n_key
+                                .map(|k| SharedString::from(crate::i18n::t(k)))
+                                .unwrap_or_else(|| self.name_placeholder.clone()),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            self.value_i18n_key
+                                .map(|k| SharedString::from(crate::i18n::t(k)))
+                                .unwrap_or_else(|| self.value_placeholder.clone()),
+                        ),
+                    )
                     .child(div().flex_1().child(crate::i18n::t("description")))
                     .child(div().w_8()),
             )
@@ -368,7 +394,7 @@ impl Render for KeyValueTable {
                                 .py_4()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("No rows configured yet."),
+                                .child(crate::i18n::t("no_rows_configured")),
                         )
                     })
                     .children(self.rows.iter().map(|row| {

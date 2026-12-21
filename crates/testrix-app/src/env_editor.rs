@@ -101,11 +101,19 @@ impl Focusable for EnvEditorView {
 }
 
 impl EnvEditorView {
+    pub(crate) fn refresh_i18n(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_profile_input.update(cx, |state, cx| {
+            state.set_placeholder(crate::i18n::t("new_profile_placeholder"), window, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let profile_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Profile name"));
-        let new_profile_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("New profile name…"));
+        let new_profile_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::t("new_profile_placeholder"))
+        });
         let merge_source_select =
             cx.new(|cx| SelectState::new(Vec::<MergeProfileOption>::new(), None, window, cx));
 
@@ -553,7 +561,7 @@ impl Render for EnvEditorView {
                                     .outline()
                                     .small()
                                     .icon(IconName::Plus)
-                                    .label("New Profile")
+                                    .label(crate::i18n::t("new_profile"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let name = this
                                             .new_profile_input
@@ -562,7 +570,7 @@ impl Render for EnvEditorView {
                                             .trim()
                                             .to_string();
                                         let name = if name.is_empty() {
-                                            "New Profile".to_string()
+                                            crate::i18n::t("new_profile").to_string()
                                         } else {
                                             name
                                         };
@@ -593,7 +601,12 @@ impl Render for EnvEditorView {
                                 let is_active =
                                     self.active_env_id.as_deref() == Some(p.doc.id.as_str());
                                 let label: SharedString = if is_active {
-                                    format!("{} (Active)", p.doc.name).into()
+                                    format!(
+                                        "{} ({})",
+                                        p.doc.name,
+                                        crate::i18n::t("active_badge")
+                                    )
+                                    .into()
                                 } else {
                                     p.doc.name.clone().into()
                                 };
@@ -623,8 +636,12 @@ impl Render for EnvEditorView {
                             row.child(
                                 Button::new("env-set-active")
                                     .small()
-                                    .when(is_editing_active, |b| b.primary().label("Active"))
-                                    .when(!is_editing_active, |b| b.outline().label("Set Active"))
+                                    .when(is_editing_active, |b| {
+                                        b.primary().label(crate::i18n::t("active_badge"))
+                                    })
+                                    .when(!is_editing_active, |b| {
+                                        b.outline().label(crate::i18n::t("set_active"))
+                                    })
                                     .disabled(is_editing_active)
                                     .on_click(cx.listener({
                                         let env_id = env_id.clone();
@@ -663,9 +680,9 @@ impl Render for EnvEditorView {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(div().w_6())
-                    .child(div().flex_1().child("Variable"))
-                    .child(div().flex_1().child("Value"))
-                    .child(div().w(px(52.)).child("Secret"))
+                    .child(div().flex_1().child(crate::i18n::t("variable_col")))
+                    .child(div().flex_1().child(crate::i18n::t("value_label")))
+                    .child(div().w(px(52.)).child(crate::i18n::t("secret_col")))
                     .child(div().w_8()),
             )
             // Variables rows
@@ -823,7 +840,7 @@ impl Render for EnvEditorView {
                                     .outline()
                                     .small()
                                     .icon(IconName::Plus)
-                                    .label("Add Variable")
+                                    .label(crate::i18n::t("add_variable"))
                                     .disabled(self.editing_env_id.is_none())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.add_variable(window, cx);
@@ -835,7 +852,7 @@ impl Render for EnvEditorView {
                                         .outline()
                                         .small()
                                         .icon(Icon::new(LucideIcon::GitMerge))
-                                        .label("Merge from…")
+                                        .label(crate::i18n::t("merge_from"))
                                         .disabled(self.editing_env_id.is_none())
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.merge_panel_open = !this.merge_panel_open;
@@ -854,7 +871,7 @@ impl Render for EnvEditorView {
                                 Button::new("env-use-none")
                                     .ghost()
                                     .small()
-                                    .label("No Environment")
+                                    .label(crate::i18n::t("no_environment"))
                                     .tooltip("Deactivate active profile (run requests with no environment)")
                                     .disabled(self.active_env_id.is_none())
                                     .on_click(cx.listener(|_, _, _, cx| {
@@ -866,7 +883,11 @@ impl Render for EnvEditorView {
                                     .primary()
                                     .small()
                                     .icon(Icon::new(LucideIcon::Save))
-                                    .label(if self.dirty { "Save Profile*" } else { "Save Profile" })
+                                    .label(if self.dirty {
+                                        format!("{}*", crate::i18n::t("save_profile"))
+                                    } else {
+                                        crate::i18n::t("save_profile").to_string()
+                                    })
                                     .disabled(self.editing_env_id.is_none())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.commit_current_profile(window, cx);
