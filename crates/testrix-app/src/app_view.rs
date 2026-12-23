@@ -91,6 +91,7 @@ use crate::{
     explorer::{DragPreview, ExplorerEvent},
     history_panel::HistoryPanelEvent,
     package_editor::{PackageTabEvent, PackageTabView},
+    proxy_tab::{PROXY_TAB_KEY, ProxyTabEvent, ProxyTabView},
     request_editor::{RequestTabEvent, RequestTabView},
     sets_panel::SetsPanelEvent,
     sidebar_pane::{SidebarPane, SidebarPaneEvent, SidebarViewMode},
@@ -239,6 +240,7 @@ enum WorkbenchTab {
     Request(Entity<RequestTabView>),
     Container(Entity<ContainerTabView>),
     Package(Entity<PackageTabView>),
+    Proxy(Entity<ProxyTabView>),
 }
 
 impl WorkbenchTab {
@@ -247,6 +249,7 @@ impl WorkbenchTab {
             Self::Request(view) => format!("req:{}", view.read(cx).request_id()),
             Self::Container(view) => view.read(cx).tab_key(),
             Self::Package(view) => view.read(cx).tab_key(),
+            Self::Proxy(view) => view.read(cx).tab_key(),
         }
     }
 
@@ -255,6 +258,7 @@ impl WorkbenchTab {
             Self::Request(view) => view.read(cx).title(cx),
             Self::Container(view) => view.read(cx).title(cx),
             Self::Package(view) => view.read(cx).title(),
+            Self::Proxy(view) => view.read(cx).title(),
         }
     }
 
@@ -263,6 +267,7 @@ impl WorkbenchTab {
             Self::Request(view) => view.read(cx).is_dirty(),
             Self::Container(view) => view.read(cx).is_dirty(),
             Self::Package(view) => view.read(cx).is_dirty(),
+            Self::Proxy(view) => view.read(cx).is_dirty(),
         }
     }
 }
@@ -355,6 +360,7 @@ pub struct TestrixApp {
     language_select: Entity<SelectState<Vec<LanguageOption>>>,
     close_behavior_select: Entity<SelectState<Vec<CloseBehaviorOption>>>,
     tabs: Vec<WorkbenchTab>,
+    proxy_view: Option<Entity<ProxyTabView>>,
     active_tab_ix: Option<usize>,
     context_tab_ix: Option<usize>,
     tab_scroll_handle: ScrollHandle,
@@ -541,6 +547,7 @@ impl TestrixApp {
             language_select,
             close_behavior_select,
             tabs: Vec::new(),
+            proxy_view: None,
             active_tab_ix: None,
             context_tab_ix: None,
             tab_scroll_handle: ScrollHandle::new(),
@@ -619,6 +626,12 @@ impl TestrixApp {
             }
         });
 
+        cx.on_app_quit(|this, cx| {
+            this.shutdown_proxy(cx);
+            async {}
+        })
+        .detach();
+
         app.wire_subscriptions(window, cx);
         let saved_expanded = load_workspace_explorer_state(&app.workspace.root_dir);
         app.sync_sidebars(Some(&saved_expanded), cx);
@@ -640,6 +653,71 @@ impl TestrixApp {
 
     pub fn set_force_quit(&mut self) {
         self.force_quit = true;
+    }
+
+    pub fn shutdown_proxy(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.proxy_view.clone() {
+            view.update(cx, |p, _| p.shutdown());
+        }
+    }
+
+    pub fn open_proxy_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.key(cx) == PROXY_TAB_KEY) {
+            self.set_active_tab(ix);
+            self.persist_open_tabs(cx);
+            cx.notify();
+            return;
+        }
+        let view = if let Some(existing) = self.proxy_view.clone() {
+            existing
+        } else {
+            let created = cx.new(|cx| ProxyTabView::new(window, cx));
+            let sub = cx.subscribe_in(
+                &created,
+                window,
+                |this, _, event: &ProxyTabEvent, window, cx| {
+                    this.handle_proxy_tab_event(event.clone(), window, cx);
+                },
+            );
+            self._subscriptions.push(sub);
+            self.proxy_view = Some(created.clone());
+            created
+        };
+        self.tabs.push(WorkbenchTab::Proxy(view));
+        self.set_active_tab(self.tabs.len() - 1);
+        self.persist_open_tabs(cx);
+        cx.notify();
+    }
+
+    fn handle_proxy_tab_event(
+        &mut self,
+        event: ProxyTabEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ProxyTabEvent::OpenAsRequest(doc) => {
+                let Some(proj) = self.workspace.active_project() else {
+                    window.push_notification(
+                        "Create or select a project before saving a captured request.",
+                        cx,
+                    );
+                    return;
+                };
+                let project_id = proj.doc.id.clone();
+                self.create_request_from_spec(
+                    &project_id,
+                    None,
+                    &doc.name,
+                    doc.request,
+                    window,
+                    cx,
+                );
+            }
+            ProxyTabEvent::StateChanged => {
+                cx.notify();
+            }
+        }
     }
 
     fn start_ipc_reload_listener(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -875,7 +953,10 @@ impl TestrixApp {
             let tab_state = load_workspace_tabs(&self.workspace.root_dir);
             let mut opened_any = false;
             for key in &tab_state.open_tabs {
-                if let Some(node) = self.resolve_node_from_key(key) {
+                if key == PROXY_TAB_KEY {
+                    self.open_proxy_tab(window, cx);
+                    opened_any = true;
+                } else if let Some(node) = self.resolve_node_from_key(key) {
                     self.open_node(node, window, cx);
                     opened_any = true;
                 }
@@ -3051,7 +3132,7 @@ impl TestrixApp {
                         v.rewrite_variables(pairs, wrap_braces, window, cx);
                     });
                 }
-                WorkbenchTab::Package(_) => {}
+                WorkbenchTab::Package(_) | WorkbenchTab::Proxy(_) => {}
             }
         }
     }
@@ -3097,6 +3178,7 @@ impl TestrixApp {
                         v.sync_context(ws, env, genv, latest_set.as_ref(), cx);
                     });
                 }
+                WorkbenchTab::Proxy(_) => {}
             }
         }
     }
@@ -3214,6 +3296,7 @@ impl TestrixApp {
                     WorkbenchTab::Request(view) => view.update(cx, |v, cx| v.save(cx)),
                     WorkbenchTab::Container(view) => view.update(cx, |v, cx| v.save(cx)),
                     WorkbenchTab::Package(view) => view.update(cx, |v, cx| v.save(cx)),
+                    WorkbenchTab::Proxy(_) => {}
                 }
             }
         }
@@ -3869,7 +3952,7 @@ impl TestrixApp {
                                 view.update(cx, |v, _| v.set_folder_location(pid, mp));
                             }
                         }
-                        WorkbenchTab::Package(_) => {}
+                        WorkbenchTab::Package(_) | WorkbenchTab::Proxy(_) => {}
                     }
                 }
 
@@ -7361,6 +7444,7 @@ impl TestrixApp {
                 WorkbenchTab::Request(view) => view.update(cx, |v, cx| v.save(cx)),
                 WorkbenchTab::Container(view) => view.update(cx, |v, cx| v.save(cx)),
                 WorkbenchTab::Package(view) => view.update(cx, |v, cx| v.save(cx)),
+                WorkbenchTab::Proxy(_) => {}
             }
         }
     }
@@ -7423,7 +7507,9 @@ impl Render for TestrixApp {
                             )
                         })
                 }
-                WorkbenchTab::Container(_) | WorkbenchTab::Package(_) => None,
+                WorkbenchTab::Container(_) | WorkbenchTab::Package(_) | WorkbenchTab::Proxy(_) => {
+                    None
+                }
             })
             .unwrap_or_else(|| "YAML Spec: testrix.io/v1".to_string());
 
@@ -7556,6 +7642,32 @@ impl Render for TestrixApp {
                                         .tooltip(crate::i18n::t("shares_tooltip"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_shares_dialog(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("proxy-tab-open-btn")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(LucideIcon::ShieldCheck)
+                                        .label({
+                                            if let Some(pv) = &self.proxy_view {
+                                                let p = pv.read(cx);
+                                                if p.is_running() {
+                                                    format!(
+                                                        "{} ({})",
+                                                        crate::i18n::t("proxy_btn"),
+                                                        p.captured_count()
+                                                    )
+                                                } else {
+                                                    crate::i18n::t("proxy_btn").to_string()
+                                                }
+                                            } else {
+                                                crate::i18n::t("proxy_btn").to_string()
+                                            }
+                                        })
+                                        .tooltip(crate::i18n::t("proxy_btn_tooltip"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_proxy_tab(window, cx);
                                         })),
                                 )
                                 .child(
@@ -7766,6 +7878,39 @@ impl Render for TestrixApp {
                                 }),
                         )
                     })
+                    .when(
+                        self.proxy_view
+                            .as_ref()
+                            .is_some_and(|pv| pv.read(cx).is_running()),
+                        |sb| {
+                            let (addr, sys_on, count) = self
+                                .proxy_view
+                                .as_ref()
+                                .map(|pv| {
+                                    let p = pv.read(cx);
+                                    (
+                                        p.listen_addr_label(),
+                                        p.is_system_proxy_active(),
+                                        p.captured_count(),
+                                    )
+                                })
+                                .unwrap_or_default();
+                            sb.right(
+                                Button::new("statusbar-proxy-indicator")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(LucideIcon::ShieldCheck)
+                                    .label(format!(
+                                        "{addr}{} · {count}",
+                                        if sys_on { " (SYS)" } else { "" }
+                                    ))
+                                    .tooltip(crate::i18n::t("proxy_btn_tooltip"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_proxy_tab(window, cx);
+                                    })),
+                            )
+                        },
+                    )
                     .right(active_auth_summary)
                     .right(format!("{}: {active_env_name}", crate::i18n::t("profile"))),
             )
@@ -7879,7 +8024,7 @@ impl TestrixApp {
                                 WorkbenchTab::Container(view) => {
                                     Some(view.read(cx).project_id().to_string())
                                 }
-                                WorkbenchTab::Package(_) => None,
+                                WorkbenchTab::Package(_) | WorkbenchTab::Proxy(_) => None,
                             };
                             if let Some(project_id) = project_id {
                                 this.set_active_project(&project_id, window, cx);
@@ -7914,6 +8059,17 @@ impl TestrixApp {
                                 .xsmall()
                                 .text_color(cx.theme().primary)
                                 .into_any_element(),
+                            WorkbenchTab::Proxy(view) => {
+                                let running = view.read(cx).is_running();
+                                Icon::new(LucideIcon::ShieldCheck)
+                                    .xsmall()
+                                    .text_color(if running {
+                                        cx.theme().success
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .into_any_element()
+                            }
                         };
 
                         Tab::new()
@@ -7982,6 +8138,7 @@ impl TestrixApp {
                 WorkbenchTab::Request(view) => view.clone().into_any_element(),
                 WorkbenchTab::Container(view) => view.clone().into_any_element(),
                 WorkbenchTab::Package(view) => view.clone().into_any_element(),
+                WorkbenchTab::Proxy(view) => view.clone().into_any_element(),
             };
             return div()
                 .id("center-workbench-content")

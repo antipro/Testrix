@@ -1,0 +1,46 @@
+[package]
+name = "testrix-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+brotli-decompressor = "6.3.2"
+bytes.workspace = true
+chrono = { version = "0.4.45", features = ["serde"] }
+dirs = "6.0.0"
+flate2 = "1.1.11"
+http = "1.5.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.12.0", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8.5"
+rustls-pemfile = "2.2.0"
+rustls-pki-types = "1.16.0"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10.9"
+testrix-core.workspace = true
+thiserror.workspace = true
+tokio = { version = "1.53", features = ["rt-multi-thread", "fs", "io-util", "macros", "net", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots = "1.0.12"
+yaml_serde.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinInet", "Win32_NetworkManagement_IpHelper", "Win32_System_Threading", "Win32_System_ProcessStatus"] }
+
+[dev-dependencies]
+tempfile.workspace = true

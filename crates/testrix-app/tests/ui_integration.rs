@@ -1179,3 +1179,65 @@ fn modal_dialogs_and_sheet_ignore_outside_clicks(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn proxy_tab_is_closable_and_strictly_singleton(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    cx.update(init_app);
+
+    let (handle, app) = open_testrix_test_window(cx, dir.path().to_path_buf());
+
+    cx.update(|cx| {
+        assert_eq!(app.read(cx).open_tab_count(), 1);
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proxy-tab-open-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proxy-tab-root").is_some());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert_eq!(app.read(cx).open_tab_count(), 2);
+    });
+
+    // Clicking the Proxy button again or calling open_proxy_tab must NOT open a duplicate tab.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("proxy-tab-open-btn", cx);
+        window.render_frame(cx);
+        app.update(cx, |this, cx| this.open_proxy_tab(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert_eq!(app.read(cx).open_tab_count(), 2);
+    });
+
+    // Closing the Proxy tab removes it immediately without a dirty prompt.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("close-tab-proxy:inspector", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proxy-tab-root").is_none());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert_eq!(app.read(cx).open_tab_count(), 1);
+    });
+
+    // Reopening brings back the single Proxy tab cleanly.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("proxy-tab-open-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proxy-tab-root").is_some());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert_eq!(app.read(cx).open_tab_count(), 2);
+        app.update(cx, |this, cx| this.shutdown_proxy(cx));
+    });
+}

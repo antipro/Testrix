@@ -26,6 +26,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 testrix-core.workspace = true
 testrix-http.workspace = true
+testrix-proxy.workspace = true
 testrix-storage.workspace = true
 tokio.workspace = true
 tracing.workspace = true

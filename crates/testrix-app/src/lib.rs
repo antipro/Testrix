@@ -14,6 +14,7 @@ pub mod ipc;
 mod kv_editor;
 mod package_editor;
 mod post_script;
+mod proxy_tab;
 mod request_editor;
 mod sets_panel;
 mod sidebar_pane;
