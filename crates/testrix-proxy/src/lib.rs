@@ -659,4 +659,24 @@ mod tests {
 
         proxy.stop();
     }
+
+    #[test]
+    fn extracts_sni_from_real_tls_client_hello_record() {
+        let client_cfg = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+        let sni = ServerName::try_from("tls-desktop.dingtalk.com".to_string()).unwrap();
+        let mut conn = rustls::ClientConnection::new(Arc::new(client_cfg), sni).unwrap();
+        let mut record = Vec::new();
+        conn.write_tls(&mut record).unwrap();
+
+        assert_eq!(
+            server::extract_sni_from_tls_record(&record).as_deref(),
+            Some("tls-desktop.dingtalk.com")
+        );
+    }
 }

@@ -611,34 +611,97 @@ async fn mitm_tls_tunnel(
     host: String,
     port: u16,
 ) {
-    // 1. Peek the first bytes of the tunnel to detect non-TLS protocols (e.g. DingTalk LWP,
+    // 1. Peek the 5-byte TLS record header to detect non-TLS protocols (e.g. DingTalk LWP,
     // raw TCP, MQTT, custom binary protocols tunneled over CONNECT :443).
-    let mut peek = [0u8; 5];
-    let n = match tokio::time::timeout(Duration::from_secs(5), client_io.read(&mut peek)).await {
-        Ok(Ok(0)) => return,
-        Ok(Ok(n)) => n,
-        Ok(Err(err)) => {
-            debug!(host = %host, port, error = %err, "CONNECT tunnel closed before first byte");
-            return;
+    let mut hdr = [0u8; 5];
+    let mut read_len = 0usize;
+    while read_len < 5 {
+        match tokio::time::timeout(Duration::from_secs(5), client_io.read(&mut hdr[read_len..]))
+            .await
+        {
+            Ok(Ok(0)) => {
+                if read_len == 0 {
+                    return;
+                }
+                // Short non-TLS payload; replay and tunnel as-is.
+                let prefixed = PrefixedStream::new(client_io, hdr[..read_len].to_vec());
+                tunnel_passthrough(prefixed, shared, process, host, port).await;
+                return;
+            }
+            Ok(Ok(n)) => {
+                read_len += n;
+                if read_len >= 3 && !looks_like_tls_client_hello(&hdr[..read_len]) {
+                    break;
+                }
+            }
+            Ok(Err(err)) => {
+                debug!(host = %host, port, error = %err, "CONNECT tunnel closed before first byte");
+                return;
+            }
+            Err(_) => {
+                debug!(host = %host, port, "CONNECT tunnel timed out waiting for ClientHello");
+                return;
+            }
         }
-        Err(_) => {
-            debug!(host = %host, port, "CONNECT tunnel timed out waiting for ClientHello");
-            return;
-        }
-    };
+    }
 
-    let prefixed = PrefixedStream::new(client_io, peek[..n].to_vec());
-    if !looks_like_tls_client_hello(&peek[..n]) {
+    if read_len < 5 || !looks_like_tls_client_hello(&hdr[..read_len]) {
         info!(
             host = %host,
             port,
-            first_bytes = ?&peek[..n],
+            first_bytes = ?&hdr[..read_len],
             process = ?process.as_ref().map(|p| (&p.name, p.pid)),
             "non-TLS protocol over CONNECT; transparently tunneling"
         );
+        let prefixed = PrefixedStream::new(client_io, hdr[..read_len].to_vec());
         tunnel_passthrough(prefixed, shared, process, host, port).await;
         return;
     }
+
+    // Read the complete first TLS record (ClientHello) so we can inspect SNI before committing
+    // to MITM. If the SNI is already in bypass or auto_bypass, we can replay the untouched
+    // ClientHello straight into a raw TCP passthrough tunnel!
+    let record_len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+    let mut hello_buf = Vec::with_capacity(5 + record_len.min(16_384));
+    hello_buf.extend_from_slice(&hdr);
+    if record_len > 0 && record_len <= 16_384 {
+        let mut payload = vec![0u8; record_len];
+        match tokio::time::timeout(Duration::from_secs(5), client_io.read_exact(&mut payload)).await
+        {
+            Ok(Ok(_)) => hello_buf.extend_from_slice(&payload),
+            Ok(Err(err)) => {
+                debug!(host = %host, port, error = %err, "CONNECT tunnel closed mid-ClientHello");
+                return;
+            }
+            Err(_) => {
+                debug!(host = %host, port, "CONNECT tunnel timed out reading ClientHello body");
+                return;
+            }
+        }
+    }
+
+    if let Some(peeked_sni) = extract_sni_from_tls_record(&hello_buf) {
+        let sni_bypassed = shared
+            .bypass
+            .read()
+            .expect("bypass lock poisoned")
+            .should_bypass(&peeked_sni, port)
+            || shared.is_auto_bypassed(&peeked_sni, port);
+        if sni_bypassed {
+            debug!(
+                host = %host,
+                sni = %peeked_sni,
+                port,
+                process = ?process.as_ref().map(|p| (&p.name, p.pid)),
+                "SNI matched bypass/auto-bypass; tunneling untouched ClientHello"
+            );
+            let prefixed = PrefixedStream::new(client_io, hello_buf);
+            tunnel_passthrough(prefixed, shared, process, host, port).await;
+            return;
+        }
+    }
+
+    let prefixed = PrefixedStream::new(client_io, hello_buf);
 
     // 2. Inspect TLS ClientHello to extract real SNI (crucial when client connects to an IP
     // like `CONNECT 124.239.14.175:443` while validating a domain SNI inside ClientHello).
@@ -747,6 +810,63 @@ async fn mitm_tls_tunnel(
 
 fn looks_like_tls_client_hello(bytes: &[u8]) -> bool {
     bytes.len() >= 3 && bytes[0] == 0x16 && bytes[1] == 0x03 && bytes[2] <= 0x04
+}
+
+/// Extracts the RFC 6066 SNI hostname from a raw TLS Handshake (`ClientHello`) record
+/// without consuming or mutating the record bytes.
+pub(crate) fn extract_sni_from_tls_record(record: &[u8]) -> Option<String> {
+    if record.len() < 5 || !looks_like_tls_client_hello(record) {
+        return None;
+    }
+    let rec_len = u16::from_be_bytes([record[3], record[4]]) as usize;
+    let body = record.get(5..5 + rec_len)?;
+    // Handshake header: 1 byte type (0x01 = ClientHello) + 3 bytes length.
+    if body.len() < 4 || body[0] != 0x01 {
+        return None;
+    }
+    let mut pos = 4usize;
+    // Legacy version (2) + Random (32)
+    pos = pos.checked_add(34)?;
+    // Session ID (1-byte length + bytes)
+    let sid_len = *body.get(pos)? as usize;
+    pos = pos.checked_add(1 + sid_len)?;
+    // Cipher suites (2-byte length + bytes)
+    let cs_len = u16::from_be_bytes([*body.get(pos)?, *body.get(pos + 1)?]) as usize;
+    pos = pos.checked_add(2 + cs_len)?;
+    // Compression methods (1-byte length + bytes)
+    let cm_len = *body.get(pos)? as usize;
+    pos = pos.checked_add(1 + cm_len)?;
+    // Extensions (2-byte total length)
+    let ext_total = u16::from_be_bytes([*body.get(pos)?, *body.get(pos + 1)?]) as usize;
+    pos = pos.checked_add(2)?;
+    let ext_end = pos.checked_add(ext_total)?.min(body.len());
+
+    while pos + 4 <= ext_end {
+        let ext_type = u16::from_be_bytes([body[pos], body[pos + 1]]);
+        let ext_len = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
+        pos += 4;
+        let ext_data = body.get(pos..pos.checked_add(ext_len)?)?;
+        pos += ext_len;
+
+        if ext_type == 0x0000 && ext_data.len() >= 5 {
+            // ServerNameList: 2-byte list length, then entries (1-byte type, 2-byte len, bytes).
+            let list_len = u16::from_be_bytes([ext_data[0], ext_data[1]]) as usize;
+            let mut spos = 2usize;
+            let send = (2 + list_len).min(ext_data.len());
+            while spos + 3 <= send {
+                let name_type = ext_data[spos];
+                let name_len =
+                    u16::from_be_bytes([ext_data[spos + 1], ext_data[spos + 2]]) as usize;
+                spos += 3;
+                let name_bytes = ext_data.get(spos..spos.checked_add(name_len)?)?;
+                spos += name_len;
+                if name_type == 0x00 {
+                    return std::str::from_utf8(name_bytes).ok().map(str::to_string);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Async stream wrapper that replays already-peeked prefix bytes before reading from `inner`.

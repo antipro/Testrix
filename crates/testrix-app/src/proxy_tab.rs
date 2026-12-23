@@ -6,9 +6,10 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Image, ImageFormat,
+    ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
+    Window, img,
     assets::IconName as LucideIcon,
     base::TestSupportExt as _,
     component::{
@@ -74,14 +75,25 @@ enum StatusFilter {
 }
 
 impl StatusFilter {
-    fn label(self) -> &'static str {
+    fn id(self) -> &'static str {
         match self {
-            Self::All => "All",
+            Self::All => "all",
             Self::S2xx => "2xx",
             Self::S3xx => "3xx",
             Self::S4xx => "4xx",
             Self::S5xx => "5xx",
-            Self::Error => "Err",
+            Self::Error => "err",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => crate::i18n::t("proxy_filter_all"),
+            Self::S2xx => "2xx",
+            Self::S3xx => "3xx",
+            Self::S4xx => "4xx",
+            Self::S5xx => "5xx",
+            Self::Error => crate::i18n::t("proxy_filter_err"),
         }
     }
 
@@ -142,6 +154,8 @@ pub(crate) struct ProxyTabView {
     resp_body_editor: Entity<EditorState>,
     last_req_editor_key: Option<(u64, usize, bool)>,
     last_resp_editor_key: Option<(u64, usize, bool)>,
+    body_preview_mode: bool,
+    cached_preview_image: Option<(u64, bool, usize, Arc<Image>)>,
     status_banner: Option<(String, bool)>,
     poll_generation: u64,
     _subscriptions: Vec<Subscription>,
@@ -274,10 +288,19 @@ impl ProxyTabView {
             resp_body_editor,
             last_req_editor_key: None,
             last_resp_editor_key: None,
+            body_preview_mode: true,
+            cached_preview_image: None,
             status_banner,
             poll_generation: 0,
             _subscriptions: vec![sub_search],
         }
+    }
+
+    pub(crate) fn refresh_i18n(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |state, cx| {
+            state.set_placeholder(crate::i18n::t("proxy_search_placeholder"), window, cx);
+        });
+        cx.notify();
     }
 
     pub(crate) fn tab_key(&self) -> String {
@@ -616,6 +639,7 @@ impl ProxyTabView {
         self.selected_group_key = None;
         self.last_req_editor_key = None;
         self.last_resp_editor_key = None;
+        self.cached_preview_image = None;
         cx.emit(ProxyTabEvent::StateChanged);
         cx.notify();
     }
@@ -662,7 +686,7 @@ impl ProxyTabView {
         if let Some(handle) = &self.proxy_handle {
             handle.update_bypass_rules(&self.config.bypass_rules);
         }
-        self.status_banner = Some(("Reset bypass rules to defaults.".to_string(), false));
+        self.status_banner = Some((crate::i18n::t("proxy_bypass_reset_done").to_string(), false));
         cx.notify();
     }
 
@@ -678,7 +702,7 @@ impl ProxyTabView {
             return;
         };
         let path = ca.cert_path();
-        self.status_banner = Some(("Installing CA certificate into OS trust store...".to_string(), false));
+        self.status_banner = Some((crate::i18n::t("proxy_ca_installing").to_string(), false));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
@@ -697,7 +721,7 @@ impl ProxyTabView {
     }
 
     fn remove_ca(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.status_banner = Some(("Removing CA certificate from OS trust store...".to_string(), false));
+        self.status_banner = Some((crate::i18n::t("proxy_ca_removing").to_string(), false));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
@@ -723,8 +747,7 @@ impl ProxyTabView {
             Ok(status) => {
                 self.ca_status = Some(status);
                 self.status_banner = Some((
-                    "Generated new Root CA. Re-install it in the OS trust store if needed."
-                        .to_string(),
+                    crate::i18n::t("proxy_ca_regenerated").to_string(),
                     false,
                 ));
             }
@@ -775,7 +798,7 @@ impl ProxyTabView {
                 .collect()
         };
         if entries.is_empty() {
-            window.push_notification("No captured exchanges to export.", cx);
+            window.push_notification(crate::i18n::t("proxy_no_exchanges_export"), cx);
             return;
         }
         let har_json = export_har_1_2(&entries);
@@ -807,6 +830,93 @@ impl ProxyTabView {
                 .ok()
         })
         .detach();
+    }
+
+    fn prompt_save_body(
+        &mut self,
+        is_response: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ex) = self.selected_exchange().cloned() else {
+            return;
+        };
+        let (body, content_type, headers) = if is_response {
+            (
+                &ex.response_body,
+                ex.response_content_type.as_deref(),
+                &ex.response_headers,
+            )
+        } else {
+            (
+                &ex.request_body,
+                ex.request_content_type.as_deref(),
+                &ex.request_headers,
+            )
+        };
+        let bytes = if !body.raw_bytes.is_empty() {
+            body.raw_bytes.clone()
+        } else {
+            body.text.as_bytes().to_vec()
+        };
+        if bytes.is_empty() {
+            window.push_notification(crate::i18n::t("proxy_empty_body"), cx);
+            return;
+        }
+        let suggested = suggest_body_filename(
+            &ex.path,
+            content_type,
+            headers,
+            &bytes,
+            is_response,
+        );
+        let default_dir = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.proxy_dir.clone());
+        let prompt = cx.prompt_for_new_path(&default_dir, Some(&suggested));
+        let size = bytes.len();
+        cx.spawn_in(window, async move |_, window| {
+            let path = prompt.await.ok()?.ok()??;
+            let res = std::fs::write(&path, &bytes)
+                .map_err(|err| format!("Failed writing {}: {err}", path.display()));
+            window
+                .update(|window, cx| match res {
+                    Ok(()) => {
+                        window.push_notification(
+                            format!("Saved {} ({}) to {}.", suggested, format_bytes(size), path.display()),
+                            cx,
+                        );
+                    }
+                    Err(err) => window.push_notification(err, cx),
+                })
+                .ok()
+        })
+        .detach();
+    }
+
+    fn preview_image_for(
+        &mut self,
+        ex_id: u64,
+        is_response: bool,
+        body: &testrix_proxy::CapturedBody,
+        content_type: Option<&str>,
+    ) -> Option<(ImageFormat, Arc<Image>)> {
+        if body.truncated || body.raw_bytes.is_empty() {
+            return None;
+        }
+        let fmt = detect_image_format(content_type, &body.raw_bytes)?;
+        let len = body.raw_bytes.len();
+        if let Some((cid, c_resp, clen, img_arc)) = &self.cached_preview_image
+            && *cid == ex_id
+            && *c_resp == is_response
+            && *clen == len
+        {
+            return Some((fmt, Arc::clone(img_arc)));
+        }
+        let image = Arc::new(Image::from_bytes(fmt, body.raw_bytes.clone()));
+        self.cached_preview_image = Some((ex_id, is_response, len, Arc::clone(&image)));
+        Some((fmt, image))
     }
 
     fn group_entries(&self) -> Vec<GroupEntry> {
@@ -1125,7 +1235,7 @@ impl ProxyTabView {
             })
     }
 
-    fn render_traffic_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_traffic_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let filtered_ids: Vec<CapturedExchange> = self
             .filtered_exchanges(cx)
             .into_iter()
@@ -1202,7 +1312,7 @@ impl ProxyTabView {
                             let active = self.status_filter == sf;
                             let btn = Button::new(SharedString::from(format!(
                                 "proxy-sf-{}",
-                                sf.label()
+                                sf.id()
                             )))
                             .xsmall()
                             .label(sf.label())
@@ -1225,7 +1335,11 @@ impl ProxyTabView {
                                 "proxy-mf-{label}"
                             )))
                             .xsmall()
-                            .label(if mf.is_none() { "All" } else { label })
+                            .label(if mf.is_none() {
+                                crate::i18n::t("proxy_filter_all")
+                            } else {
+                                label
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.method_filter = mf;
                                 cx.notify();
@@ -1452,13 +1566,13 @@ impl ProxyTabView {
                     .text_xs()
                     .font_semibold()
                     .text_color(cx.theme().muted_foreground)
-                    .child(div().w(px(62.)).flex_none().child("Status"))
-                    .child(div().w(px(68.)).flex_none().child("Method"))
-                    .child(div().w(px(130.)).flex_none().child("Process"))
-                    .child(div().flex_1().min_w_0().child("Host / Path"))
-                    .child(div().w(px(74.)).flex_none().child("Type"))
-                    .child(div().w(px(70.)).flex_none().child("Size"))
-                    .child(div().w(px(64.)).flex_none().child("Time")),
+                    .child(div().w(px(62.)).flex_none().child(crate::i18n::t("proxy_col_status")))
+                    .child(div().w(px(68.)).flex_none().child(crate::i18n::t("proxy_col_method")))
+                    .child(div().w(px(130.)).flex_none().child(crate::i18n::t("proxy_col_process")))
+                    .child(div().flex_1().min_w_0().child(crate::i18n::t("proxy_col_host_path")))
+                    .child(div().w(px(74.)).flex_none().child(crate::i18n::t("proxy_col_type")))
+                    .child(div().w(px(70.)).flex_none().child(crate::i18n::t("proxy_col_size")))
+                    .child(div().w(px(64.)).flex_none().child(crate::i18n::t("proxy_col_time"))),
             )
             .child(
                 v_flex()
@@ -1590,7 +1704,7 @@ impl ProxyTabView {
             .into_any_element()
     }
 
-    fn render_exchange_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_exchange_inspector(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(ex) = self.selected_exchange().cloned() else {
             return div()
                 .size_full()
@@ -1681,7 +1795,7 @@ impl ProxyTabView {
                                     .on_click(cx.listener(move |_, _, window, cx| {
                                         let curl = exchange_to_curl(&ex_for_curl);
                                         cx.write_to_clipboard(ClipboardItem::new_string(curl));
-                                        window.push_notification("Copied cURL command.", cx);
+                                        window.push_notification(crate::i18n::t("proxy_copied_curl"), cx);
                                     })),
                             )
                             .child(
@@ -1734,25 +1848,29 @@ impl ProxyTabView {
                                 this.sync_inspector_editors(window, cx);
                                 cx.notify();
                             }))
-                            .child(Tab::new().label("Overview"))
+                            .child(Tab::new().label(crate::i18n::t("proxy_tab_overview")))
                             .child(
                                 Tab::new().label(format!(
-                                    "Req Headers ({})",
+                                    "{} ({})",
+                                    crate::i18n::t("proxy_tab_req_headers"),
                                     ex.request_headers.len()
                                 )),
                             )
                             .child(Tab::new().label(format!(
-                                "Req Body ({})",
+                                "{} ({})",
+                                crate::i18n::t("proxy_tab_req_body"),
                                 format_bytes(ex.request_body.decoded_bytes)
                             )))
                             .child(
                                 Tab::new().label(format!(
-                                    "Resp Headers ({})",
+                                    "{} ({})",
+                                    crate::i18n::t("proxy_tab_resp_headers"),
                                     ex.response_headers.len()
                                 )),
                             )
                             .child(Tab::new().label(format!(
-                                "Resp Body ({})",
+                                "{} ({})",
+                                crate::i18n::t("proxy_tab_resp_body"),
                                 format_bytes(ex.response_body.decoded_bytes)
                             ))),
                     ),
@@ -1768,13 +1886,27 @@ impl ProxyTabView {
                             self.render_headers_table(&ex.request_headers, cx).into_any_element()
                         }
                         InspectorSection::ReqBody => self
-                            .render_body_pane(&ex.request_body, &self.req_body_editor, cx)
+                            .render_body_pane(
+                                ex.id,
+                                false,
+                                &ex.request_body,
+                                ex.request_content_type.as_deref(),
+                                &self.req_body_editor.clone(),
+                                cx,
+                            )
                             .into_any_element(),
                         InspectorSection::RespHeaders => {
                             self.render_headers_table(&ex.response_headers, cx).into_any_element()
                         }
                         InspectorSection::RespBody => self
-                            .render_body_pane(&ex.response_body, &self.resp_body_editor, cx)
+                            .render_body_pane(
+                                ex.id,
+                                true,
+                                &ex.response_body,
+                                ex.response_content_type.as_deref(),
+                                &self.resp_body_editor.clone(),
+                                cx,
+                            )
                             .into_any_element(),
                     }),
             )
@@ -1784,42 +1916,46 @@ impl ProxyTabView {
     fn render_overview(&self, ex: &CapturedExchange, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: Vec<(&'static str, String)> = vec![
             ("URL", ex.url.clone()),
-            ("Method", ex.method.clone()),
-            ("Mode", ex.kind.label().to_string()),
-            ("Protocol", ex.http_version.clone()),
+            (crate::i18n::t("proxy_col_method"), ex.method.clone()),
+            (crate::i18n::t("proxy_ov_mode"), ex.kind.label().to_string()),
+            (crate::i18n::t("proxy_ov_protocol"), ex.http_version.clone()),
             (
-                "Status",
+                crate::i18n::t("proxy_col_status"),
                 ex.status_code
                     .map(|c| format!("{c} {}", ex.reason))
                     .unwrap_or_else(|| ex.reason.clone()),
             ),
-            ("Process", ex.process_label()),
-            ("Category", ex.category.label().to_string()),
+            (crate::i18n::t("proxy_col_process"), ex.process_label()),
+            (crate::i18n::t("proxy_ov_category"), ex.category.label().to_string()),
             (
-                "Started At",
+                crate::i18n::t("proxy_ov_started_at"),
                 ex.started_at.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string(),
             ),
             (
-                "Duration",
+                crate::i18n::t("proxy_ov_duration"),
                 ex.duration_ms
                     .map(|ms| format!("{ms} ms"))
-                    .unwrap_or_else(|| "In progress".to_string()),
+                    .unwrap_or_else(|| crate::i18n::t("proxy_in_progress").to_string()),
             ),
             (
-                "Request Size",
+                crate::i18n::t("proxy_ov_req_size"),
                 format!(
-                    "{} wire / {} decoded{}",
+                    "{} {} / {} {}{}",
                     format_bytes(ex.request_body.wire_bytes),
+                    crate::i18n::t("proxy_wire"),
                     format_bytes(ex.request_body.decoded_bytes),
+                    crate::i18n::t("proxy_decoded"),
                     if ex.request_body.truncated { " (truncated)" } else { "" }
                 ),
             ),
             (
-                "Response Size",
+                crate::i18n::t("proxy_ov_resp_size"),
                 format!(
-                    "{} wire / {} decoded{}",
+                    "{} {} / {} {}{}",
                     format_bytes(ex.response_body.wire_bytes),
+                    crate::i18n::t("proxy_wire"),
                     format_bytes(ex.response_body.decoded_bytes),
+                    crate::i18n::t("proxy_decoded"),
                     if ex.response_body.truncated { " (truncated)" } else { "" }
                 ),
             ),
@@ -1888,7 +2024,7 @@ impl ProxyTabView {
                 .justify_center()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("No headers.")
+                .child(crate::i18n::t("proxy_no_headers"))
                 .into_any_element();
         }
         v_flex()
@@ -1919,12 +2055,15 @@ impl ProxyTabView {
     }
 
     fn render_body_pane(
-        &self,
+        &mut self,
+        ex_id: u64,
+        is_response: bool,
         body: &testrix_proxy::CapturedBody,
+        content_type: Option<&str>,
         editor: &Entity<EditorState>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        if body.decoded_bytes == 0 && body.text.is_empty() {
+        if body.decoded_bytes == 0 && body.text.is_empty() && body.raw_bytes.is_empty() {
             return div()
                 .size_full()
                 .flex()
@@ -1932,57 +2071,166 @@ impl ProxyTabView {
                 .justify_center()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Empty body.")
+                .child(crate::i18n::t("proxy_empty_body"))
                 .into_any_element();
         }
+
+        let preview_img = self.preview_image_for(ex_id, is_response, body, content_type);
+        let has_image_preview = preview_img.is_some();
+        let show_image = has_image_preview && self.body_preview_mode;
+        let binary_kind = if body.is_binary {
+            describe_binary_kind(content_type, &body.raw_bytes)
+        } else {
+            None
+        };
+        let alt_tab_label = if body.is_binary {
+            crate::i18n::t("proxy_raw_hex")
+        } else {
+            crate::i18n::t("proxy_source")
+        };
 
         v_flex()
             .size_full()
             .min_h_0()
-            .when(body.truncated || body.is_binary || body.content_encoding.is_some(), |col| {
-                col.child(
-                    h_flex()
-                        .w_full()
-                        .flex_none()
-                        .px_3()
-                        .py_1()
-                        .gap_2()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().secondary.opacity(0.4))
-                        .when_some(body.content_encoding.clone(), |r, enc| {
-                            r.child(
-                                Tag::new()
-                                    .with_variant(TagVariant::Info)
-                                    .outline()
-                                    .small()
-                                    .child(format!("Decoded from {enc}")),
-                            )
-                        })
-                        .when(body.is_binary, |r| {
-                            r.child(
-                                Tag::new()
-                                    .with_variant(TagVariant::Secondary)
-                                    .small()
-                                    .child("Binary hex preview"),
-                            )
-                        })
-                        .when(body.truncated, |r| {
-                            r.child(
-                                Tag::new()
-                                    .with_variant(TagVariant::Warning)
-                                    .small()
-                                    .child(format!(
-                                        "Truncated at {} (wire {})",
-                                        format_bytes(body.decoded_bytes),
-                                        format_bytes(body.wire_bytes)
-                                    )),
-                            )
-                        }),
-                )
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary.opacity(0.4))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .flex_wrap()
+                            .when_some(content_type.map(str::to_string), |r, ct| {
+                                let short_ct = ct.split(';').next().unwrap_or(&ct).trim().to_string();
+                                r.child(
+                                    Tag::new()
+                                        .with_variant(TagVariant::Secondary)
+                                        .outline()
+                                        .small()
+                                        .child(short_ct),
+                                )
+                            })
+                            .when_some(body.content_encoding.clone(), |r, enc| {
+                                r.child(
+                                    Tag::new()
+                                        .with_variant(TagVariant::Info)
+                                        .outline()
+                                        .small()
+                                        .child(format!("{} {enc}", crate::i18n::t("proxy_decoded_from"))),
+                                )
+                            })
+                            .when_some(binary_kind, |r, kind| {
+                                r.child(
+                                    Tag::new()
+                                        .with_variant(TagVariant::Primary)
+                                        .outline()
+                                        .small()
+                                        .child(kind),
+                                )
+                            })
+                            .when(body.truncated, |r| {
+                                r.child(
+                                    Tag::new()
+                                        .with_variant(TagVariant::Warning)
+                                        .small()
+                                        .child(format!(
+                                            "{} {} ({} {})",
+                                            crate::i18n::t("proxy_truncated_at"),
+                                            format_bytes(body.decoded_bytes),
+                                            crate::i18n::t("proxy_wire"),
+                                            format_bytes(body.wire_bytes)
+                                        )),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1p5()
+                            .items_center()
+                            .when(has_image_preview, |r| {
+                                r.child(
+                                    TabBar::new("proxy-body-preview-toggle")
+                                        .segmented()
+                                        .xsmall()
+                                        .selected_index(if self.body_preview_mode { 0 } else { 1 })
+                                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                            this.body_preview_mode = *ix == 0;
+                                            cx.notify();
+                                        }))
+                                        .child(Tab::new().label(crate::i18n::t("proxy_preview")))
+                                        .child(Tab::new().label(alt_tab_label)),
+                                )
+                            })
+                            .child(
+                                Button::new(SharedString::from(if is_response {
+                                    "proxy-save-resp-body-btn"
+                                } else {
+                                    "proxy-save-req-body-btn"
+                                }))
+                                .outline()
+                                .xsmall()
+                                .flex_none()
+                                .icon(LucideIcon::Download)
+                                .label(crate::i18n::t("proxy_save_as"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.prompt_save_body(is_response, window, cx);
+                                })),
+                            ),
+                    ),
+            )
+            .child(if show_image {
+                let (fmt, image) = preview_img.expect("checked has_image_preview");
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .gap_2()
+                    .child(
+                        div()
+                            .p_2()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().sidebar)
+                            .child(
+                                img(ImageSource::Image(image))
+                                    .max_w(px(680.))
+                                    .max_h(px(360.))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{fmt:?} · {}",
+                                format_bytes(body.decoded_bytes)
+                            )),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(Editor::new(editor).h_full())
+                    .into_any_element()
             })
-            .child(div().flex_1().min_h_0().w_full().child(Editor::new(editor).h_full()))
             .into_any_element()
     }
 
@@ -2028,7 +2276,7 @@ impl ProxyTabView {
                                 div()
                                     .text_sm()
                                     .font_semibold()
-                                    .child("HTTP / HTTPS Proxy Listener"),
+                                    .child(crate::i18n::t("proxy_listener_title")),
                             )
                             .child(
                                 Button::new("proxy-save-settings-btn")
@@ -2053,7 +2301,7 @@ impl ProxyTabView {
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Bind Host"),
+                                            .child(crate::i18n::t("proxy_bind_host")),
                                     )
                                     .child(Input::new(&self.host_input).small().disabled(running)),
                             )
@@ -2065,7 +2313,7 @@ impl ProxyTabView {
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Port"),
+                                            .child(crate::i18n::t("proxy_port")),
                                     )
                                     .child(Input::new(&self.port_input).small().disabled(running)),
                             )
@@ -2077,7 +2325,7 @@ impl ProxyTabView {
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Max Body Capture (MB)"),
+                                            .child(crate::i18n::t("proxy_max_body_mb")),
                                     )
                                     .child(Input::new(&self.max_body_mb_input).small()),
                             ),
@@ -2090,12 +2338,12 @@ impl ProxyTabView {
                             .child(
                                 v_flex()
                                     .gap_0p5()
-                                    .child(div().text_xs().font_medium().child("Verify Upstream TLS Certificates"))
+                                    .child(div().text_xs().font_medium().child(crate::i18n::t("proxy_verify_tls_title")))
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Turn off when debugging staging backends with self-signed certificates."),
+                                            .child(crate::i18n::t("proxy_verify_tls_desc")),
                                     ),
                             )
                             .child(
@@ -2115,12 +2363,12 @@ impl ProxyTabView {
                             .child(
                                 v_flex()
                                     .gap_0p5()
-                                    .child(div().text_xs().font_medium().child("Auto-enable System Proxy on Start"))
+                                    .child(div().text_xs().font_medium().child(crate::i18n::t("proxy_auto_sys_title")))
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Automatically routes OS HTTP/HTTPS traffic through Testrix and restores it on stop or exit."),
+                                            .child(crate::i18n::t("proxy_auto_sys_desc")),
                                     ),
                             )
                             .child(
@@ -2155,7 +2403,7 @@ impl ProxyTabView {
                                         div()
                                             .text_sm()
                                             .font_semibold()
-                                            .child("Root CA Certificate (HTTPS MITM)"),
+                                            .child(crate::i18n::t("proxy_ca_title")),
                                     )
                                     .child(
                                         Tag::new()
@@ -2177,7 +2425,7 @@ impl ProxyTabView {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::RefreshCw)
-                                    .label("Recheck")
+                                    .label(crate::i18n::t("proxy_ca_recheck"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_ca_status(cx);
                                     })),
@@ -2195,7 +2443,7 @@ impl ProxyTabView {
                         v_flex()
                             .gap_1()
                             .text_xs()
-                            .child(format!("PEM Path: {cert_path_str}"))
+                            .child(format!("{}: {cert_path_str}", crate::i18n::t("proxy_ca_pem_path")))
                             .when(!fp_str.is_empty(), |c| {
                                 c.child(
                                     div()
@@ -2214,7 +2462,7 @@ impl ProxyTabView {
                                     .xsmall()
                                     .flex_none()
                                     .icon(LucideIcon::ShieldCheck)
-                                    .label("Install to OS Trust Store")
+                                    .label(crate::i18n::t("proxy_ca_install"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.install_ca(window, cx);
                                     })),
@@ -2224,7 +2472,7 @@ impl ProxyTabView {
                                     .outline()
                                     .xsmall()
                                     .icon(LucideIcon::Download)
-                                    .label("Export CA (.pem)...")
+                                    .label(crate::i18n::t("proxy_ca_export"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.prompt_export_ca(window, cx);
                                     })),
@@ -2234,7 +2482,7 @@ impl ProxyTabView {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Delete)
-                                    .label("Remove from OS")
+                                    .label(crate::i18n::t("proxy_ca_remove"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.remove_ca(window, cx);
                                     })),
@@ -2244,7 +2492,7 @@ impl ProxyTabView {
                                     .ghost()
                                     .xsmall()
                                     .icon(LucideIcon::KeyRound)
-                                    .label("Regenerate CA")
+                                    .label(crate::i18n::t("proxy_ca_regenerate"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.regenerate_ca(cx);
                                     })),
@@ -2261,7 +2509,7 @@ impl ProxyTabView {
                                     div()
                                         .text_xs()
                                         .font_medium()
-                                        .child("CLI / Runtime CA Snippets (for tools ignoring OS trust store)"),
+                                        .child(crate::i18n::t("proxy_ca_snippets_title")),
                                 )
                                 .children(env_snippets.into_iter().enumerate().map(|(ix, (label, cmd))| {
                                     let cmd_copy = cmd.clone();
@@ -2329,13 +2577,13 @@ impl ProxyTabView {
                                         div()
                                             .text_sm()
                                             .font_semibold()
-                                            .child("Bypass Rules (TCP Passthrough)"),
+                                            .child(crate::i18n::t("proxy_bypass_title")),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("One rule per line: exact host, *.domain.com, .domain.com, host:port, or CIDR (192.168.0.0/16). Updates apply live."),
+                                            .child(crate::i18n::t("proxy_bypass_desc")),
                                     ),
                             )
                             .child(
@@ -2345,7 +2593,7 @@ impl ProxyTabView {
                                         Button::new("proxy-reset-bypass-btn")
                                             .ghost()
                                             .xsmall()
-                                            .label("Reset Defaults")
+                                            .label(crate::i18n::t("proxy_bypass_reset"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.reset_bypass_defaults(window, cx);
                                             })),
@@ -2355,7 +2603,7 @@ impl ProxyTabView {
                                             .primary()
                                             .xsmall()
                                             .icon(LucideIcon::Save)
-                                            .label("Apply Rules")
+                                            .label(crate::i18n::t("proxy_bypass_apply"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.save_settings(true, cx);
                                             })),
@@ -2387,4 +2635,161 @@ impl Render for ProxyTabView {
                     }),
             )
     }
+}
+
+fn detect_image_format(content_type: Option<&str>, bytes: &[u8]) -> Option<ImageFormat> {
+    let ct = content_type
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match ct.as_str() {
+        "image/png" => return Some(ImageFormat::Png),
+        "image/jpeg" | "image/jpg" => return Some(ImageFormat::Jpeg),
+        "image/webp" => return Some(ImageFormat::Webp),
+        "image/gif" => return Some(ImageFormat::Gif),
+        "image/svg+xml" => return Some(ImageFormat::Svg),
+        "image/bmp" | "image/x-ms-bmp" => return Some(ImageFormat::Bmp),
+        "image/tiff" => return Some(ImageFormat::Tiff),
+        "image/x-icon" | "image/vnd.microsoft.icon" => return Some(ImageFormat::Ico),
+        _ => {}
+    }
+
+    // Fallback to magic bytes when Content-Type is generic or missing.
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(ImageFormat::Gif)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::Webp)
+    } else if bytes.len() >= 14 && bytes.starts_with(b"BM") {
+        Some(ImageFormat::Bmp)
+    } else if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        Some(ImageFormat::Ico)
+    } else {
+        None
+    }
+}
+
+fn describe_binary_kind(content_type: Option<&str>, bytes: &[u8]) -> Option<&'static str> {
+    if detect_image_format(content_type, bytes).is_some() {
+        return Some("Image");
+    }
+    let ct = content_type.unwrap_or("").to_ascii_lowercase();
+    if ct.contains("pdf") || bytes.starts_with(b"%PDF-") {
+        Some("PDF Document")
+    } else if ct.contains("zip") || bytes.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+        Some("ZIP Archive")
+    } else if ct.contains("gzip") || bytes.starts_with(&[0x1F, 0x8B]) {
+        Some("GZIP Archive")
+    } else if ct.contains("wasm") || bytes.starts_with(&[0x00, 0x61, 0x73, 0x6D]) {
+        Some("WebAssembly")
+    } else if ct.contains("protobuf") || ct.contains("grpc") {
+        Some("Protobuf / gRPC")
+    } else if ct.starts_with("audio/") {
+        Some("Audio")
+    } else if ct.starts_with("video/") {
+        Some("Video")
+    } else if ct.starts_with("font/") || ct.contains("woff") {
+        Some("Font")
+    } else {
+        Some("Binary Hex")
+    }
+}
+
+fn suggest_body_filename(
+    path: &str,
+    content_type: Option<&str>,
+    headers: &[CapturedHeader],
+    bytes: &[u8],
+    is_response: bool,
+) -> String {
+    // 1. Check Content-Disposition filename="..."
+    if let Some(cd) = headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-disposition"))
+    {
+        for part in cd.value.split(';') {
+            let trimmed = part.trim();
+            if let Some(raw_name) = trimmed
+                .strip_prefix("filename=")
+                .or_else(|| trimmed.strip_prefix("FILENAME="))
+            {
+                let clean = raw_name.trim().trim_matches('"').trim_matches('\'');
+                let safe: String = clean
+                    .chars()
+                    .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+                    .collect();
+                if !safe.is_empty() {
+                    return safe;
+                }
+            }
+        }
+    }
+
+    // 2. Check URL path last segment if it looks like a filename with an extension.
+    let clean_path = path.split('?').next().unwrap_or(path);
+    if let Some(seg) = clean_path.rsplit('/').next()
+        && !seg.is_empty()
+        && seg.contains('.')
+        && seg.len() <= 96
+    {
+        let safe: String = seg
+            .chars()
+            .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            .collect();
+        if !safe.is_empty() && !safe.starts_with('.') {
+            return safe;
+        }
+    }
+
+    // 3. Infer extension from Content-Type / magic bytes.
+    let ext = match detect_image_format(content_type, bytes) {
+        Some(ImageFormat::Png) => "png",
+        Some(ImageFormat::Jpeg) => "jpg",
+        Some(ImageFormat::Webp) => "webp",
+        Some(ImageFormat::Gif) => "gif",
+        Some(ImageFormat::Svg) => "svg",
+        Some(ImageFormat::Bmp) => "bmp",
+        Some(ImageFormat::Tiff) => "tiff",
+        Some(ImageFormat::Ico) => "ico",
+        _ => {
+            let ct = content_type.unwrap_or("").to_ascii_lowercase();
+            if ct.contains("json") {
+                "json"
+            } else if ct.contains("html") {
+                "html"
+            } else if ct.contains("xml") {
+                "xml"
+            } else if ct.contains("javascript") || ct.contains("ecmascript") {
+                "js"
+            } else if ct.contains("text/css") {
+                "css"
+            } else if ct.contains("pdf") || bytes.starts_with(b"%PDF-") {
+                "pdf"
+            } else if ct.contains("zip") || bytes.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+                "zip"
+            } else if ct.contains("wasm") || bytes.starts_with(&[0x00, 0x61, 0x73, 0x6D]) {
+                "wasm"
+            } else if ct.contains("woff2") {
+                "woff2"
+            } else if ct.contains("woff") {
+                "woff"
+            } else if ct.contains("mp4") {
+                "mp4"
+            } else if ct.contains("mpeg") {
+                "mp3"
+            } else if ct.starts_with("text/") {
+                "txt"
+            } else {
+                "bin"
+            }
+        }
+    };
+    let stem = if is_response { "response" } else { "request" };
+    format!("{stem}.{ext}")
 }

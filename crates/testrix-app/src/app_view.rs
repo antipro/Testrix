@@ -838,6 +838,9 @@ impl TestrixApp {
                     for pane in &this.sidebar_panes {
                         pane.update(cx, |p, cx| p.refresh_i18n(window, cx));
                     }
+                    if let Some(proxy_view) = this.proxy_view.clone() {
+                        proxy_view.update(cx, |p, cx| p.refresh_i18n(window, cx));
+                    }
                     let _ = save_config_preferences(
                         this.remember_open_tabs,
                         this.remember_responses,

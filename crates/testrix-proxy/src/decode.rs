@@ -167,6 +167,9 @@ pub fn classify_content(
     if ct.contains("event-stream") {
         return ContentCategory::EventStream;
     }
+    if ct.starts_with("image/") {
+        return ContentCategory::Image;
+    }
     if ct.contains("json") || ct.contains("+json") {
         return ContentCategory::Json;
     }
@@ -181,9 +184,6 @@ pub fn classify_content(
     }
     if ct.contains("javascript") || ct.contains("ecmascript") || ct.contains("text/css") {
         return ContentCategory::Script;
-    }
-    if ct.starts_with("image/") {
-        return ContentCategory::Image;
     }
     if ct.starts_with("text/") {
         return ContentCategory::Text;
@@ -215,6 +215,9 @@ pub fn classify_content(
 
 fn looks_binary(bytes: &[u8], content_type: Option<&str>) -> bool {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
+    if ct.contains("svg+xml") {
+        return false;
+    }
     if ct.starts_with("image/")
         || ct.starts_with("audio/")
         || ct.starts_with("video/")
