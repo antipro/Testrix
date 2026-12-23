@@ -213,6 +213,18 @@ impl CaManager {
         let issuer = Issuer::new(ca_params, ca_key);
 
         let mut leaf_params = CertificateParams::default();
+        // Keep leaf cert validity within the 398-day maximum enforced by modern browsers & TLS stacks
+        // (rcgen's default is 1975-01-01..4096-01-01, which strict clients reject).
+        {
+            use chrono::Datelike as _;
+            let now = chrono::Utc::now();
+            let nb = now - chrono::Duration::days(1);
+            let na = now + chrono::Duration::days(365);
+            leaf_params.not_before =
+                rcgen::date_time_ymd(nb.year(), nb.month() as u8, nb.day() as u8);
+            leaf_params.not_after =
+                rcgen::date_time_ymd(na.year(), na.month() as u8, na.day() as u8);
+        }
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, normalized.clone());
         leaf_params.distinguished_name = dn;
