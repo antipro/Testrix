@@ -2212,6 +2212,7 @@ impl ProxyTabView {
                                 Button::new("proxy-install-ca-btn")
                                     .primary()
                                     .xsmall()
+                                    .flex_none()
                                     .icon(LucideIcon::ShieldCheck)
                                     .label("Install to OS Trust Store")
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2274,7 +2275,7 @@ impl ProxyTabView {
                                         .border_color(cx.theme().border.opacity(0.6))
                                         .child(
                                             div()
-                                                .w(px(140.))
+                                                .w(px(168.))
                                                 .flex_none()
                                                 .text_xs()
                                                 .font_medium()

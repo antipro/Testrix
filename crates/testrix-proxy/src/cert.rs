@@ -373,12 +373,27 @@ fn parse_first_cert_der(cert_pem: &str) -> Result<Vec<u8>, ProxyError> {
 
 /// Checks whether the Testrix Root CA is currently trusted in the operating system trust store.
 pub fn is_ca_trusted_in_os(cert_path: &Path, sha256_fingerprint: &str) -> bool {
+    if !cert_path.is_file() {
+        return false;
+    }
+
+    // Primary check: compare exact DER bytes against the OS native root certificate store.
+    // Avoids locale/encoding issues and Windows certutil's SHA-1 vs SHA-256 fingerprint mismatch.
+    if let Ok(pem) = std::fs::read_to_string(cert_path)
+        && let Ok(target_der) = parse_first_cert_der(&pem)
+    {
+        let native = rustls_native_certs::load_native_certs();
+        if native
+            .certs
+            .iter()
+            .any(|cert| cert.as_ref() == target_der.as_slice())
+        {
+            return true;
+        }
+    }
+
     #[cfg(target_os = "macos")]
     {
-        let _ = sha256_fingerprint;
-        if !cert_path.is_file() {
-            return false;
-        }
         Command::new("security")
             .args(["verify-cert", "-c"])
             .arg(cert_path)
@@ -397,21 +412,12 @@ pub fn is_ca_trusted_in_os(cert_path: &Path, sha256_fingerprint: &str) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = cert_path;
-        let compact_fp = sha256_fingerprint.replace(':', "").to_ascii_lowercase();
-        let mut cmd = Command::new("certutil");
-        cmd.args(["-user", "-store", "Root", CA_COMMON_NAME]);
-        apply_no_window(&mut cmd);
-        cmd.output().is_ok_and(|out| {
-            let stdout = String::from_utf8_lossy(&out.stdout)
-                .replace([' ', ':'], "")
-                .to_ascii_lowercase();
-            out.status.success() && !compact_fp.is_empty() && stdout.contains(&compact_fp)
-        })
+        let _ = sha256_fingerprint;
+        false
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (cert_path, sha256_fingerprint);
+        let _ = sha256_fingerprint;
         Path::new("/usr/local/share/ca-certificates/testrix-proxy-ca.crt").is_file()
             || Path::new("/etc/pki/ca-trust/source/anchors/testrix-proxy-ca.pem").is_file()
     }
