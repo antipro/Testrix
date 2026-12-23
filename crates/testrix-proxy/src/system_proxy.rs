@@ -82,6 +82,12 @@ struct MacosServiceSnapshot {
     https_enabled: bool,
     https_server: String,
     https_port: String,
+    #[serde(default)]
+    socks_enabled: bool,
+    #[serde(default)]
+    socks_server: String,
+    #[serde(default)]
+    socks_port: String,
     bypass_domains: Vec<String>,
 }
 
@@ -180,6 +186,7 @@ fn capture_snapshot() -> Result<ProxySnapshot, ProxyError> {
     for service in services {
         let http = query_macos_web_proxy(&service, "-getwebproxy");
         let https = query_macos_web_proxy(&service, "-getsecurewebproxy");
+        let socks = query_macos_web_proxy(&service, "-getsocksfirewallproxy");
         let bypass_domains = query_macos_bypass_domains(&service);
         snapshots.push(MacosServiceSnapshot {
             service,
@@ -189,6 +196,9 @@ fn capture_snapshot() -> Result<ProxySnapshot, ProxyError> {
             https_enabled: https.0,
             https_server: https.1,
             https_port: https.2,
+            socks_enabled: socks.0,
+            socks_server: socks.1,
+            socks_port: socks.2,
             bypass_domains,
         });
     }
@@ -213,6 +223,10 @@ fn apply_proxy(host: &str, port: u16, bypass_rules: &[String]) -> Result<(), Pro
         let r2 = run_networksetup(&["-setwebproxystate", &service, "on"]);
         let r3 = run_networksetup(&["-setsecurewebproxy", &service, host, &port_str]);
         let r4 = run_networksetup(&["-setsecurewebproxystate", &service, "on"]);
+        // Disable any pre-existing SOCKS5 proxy (e.g. Clash/Surge on 127.0.0.1:7890) while
+        // Testrix is active, because Chrome on macOS prefers SOCKS over HTTP/HTTPS proxies.
+        // The exact previous SOCKS setting is captured and restored on stop/exit.
+        let _ = run_networksetup(&["-setsocksfirewallproxystate", &service, "off"]);
         let mut bypass_args = vec!["-setproxybypassdomains".to_string(), service];
         let cleaned_bypass: Vec<String> = bypass_rules
             .iter()
@@ -267,6 +281,24 @@ fn restore_snapshot(snapshot: &ProxySnapshot) -> Result<(), ProxyError> {
                 first_err.get_or_insert(err);
             }
         } else if let Err(err) = run_networksetup(&["-setsecurewebproxystate", &svc.service, "off"])
+        {
+            first_err.get_or_insert(err);
+        }
+
+        if svc.socks_enabled && !svc.socks_server.is_empty() && !svc.socks_port.is_empty() {
+            let _ = run_networksetup(&[
+                "-setsocksfirewallproxy",
+                &svc.service,
+                &svc.socks_server,
+                &svc.socks_port,
+            ]);
+            if let Err(err) =
+                run_networksetup(&["-setsocksfirewallproxystate", &svc.service, "on"])
+            {
+                first_err.get_or_insert(err);
+            }
+        } else if let Err(err) =
+            run_networksetup(&["-setsocksfirewallproxystate", &svc.service, "off"])
         {
             first_err.get_or_insert(err);
         }
