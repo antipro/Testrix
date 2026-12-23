@@ -2,7 +2,7 @@
 
 # Testrix
 
-A native desktop API client and YAML-backed request workbench built with **Rust** (`1.100.0`) and **GPUI Kit (`v0.10.0`)**.
+A native desktop API client and YAML-backed request workbench built with **Rust** (`1.100.0`) and **GPUI Kit (`1.0.0`)**.
 
 ![Testrix Screenshot](docs/Screenshot.png)
 
@@ -10,11 +10,11 @@ A native desktop API client and YAML-backed request workbench built with **Rust*
 
 ## Highlights & Features
 
-1. **Top-right Profile & Environment Variables**: Active profile selector (`Development`, `Staging`, `Production`, `No Environment`) and an `Env Vars` drawer (`Cmd+E` / `Ctrl+E`) supporting `{{variable}}` interpolation, masked secret variables, and **merging variables from other profiles** (`Merge from…`).
-2. **Right-side Project & Request Explorer with Quick Search**: Hierarchical explorer (`Project -> Folder -> Subfolder -> HTTP Request`) with live filtering across request names, HTTP methods, and URLs (`Cmd+K` / `Ctrl+K`).
-3. **Import from OpenAPI, Postman, Apifox & CLI Scripts**: Consolidated **Import** dropdown in the Explorer supporting **OpenAPI 3.0** (YAML/JSON), **Postman** collections & environments (`.zip`), and native **Apifox** JSON exports—plus pasting **cURL**, **wget**, or **PowerShell** (`Invoke-WebRequest`) scripts directly in the **New HTTP Request** dialog.
-4. **Center Tabbed Workbench**: Open multiple HTTP requests, Project settings, and Folder settings as tabs with dirty indicators, method badges, tab context menu (with save confirmation on close), session persistence (remembers open tabs and last responses), and resizable Request / Response split panes.
-5. **Full HTTP Request & Body Support**: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS` with toggleable Params (with automatic URL query parameter extraction), Headers, and Body modes (`None`, `JSON`, `Raw` Text/XML/HTML/JS/YAML, `x-www-form-urlencoded`, `Multipart` text + file, and `Binary`), plus response format auto-detection and manual syntax highlight switching.
+1. **Top-right Profile & Environment Variables**: Active profile selector (`Development`, `Staging`, `Production`, `No Environment`) and an `Env Vars` drawer (`Cmd+E` / `Ctrl+E`) with a **Global** environment profile (`_global.env.yaml`), `{{variable}}` interpolation, masked secret variables, and **merging variables from other profiles** (`Merge from…`).
+2. **Right-side Project & Request Explorer with Quick Search**: Hierarchical explorer (`Project -> Folder -> Subfolder -> HTTP Request`) with live filtering across request names, HTTP methods, and URLs (`Cmd+K` / `Ctrl+K`), drag-and-drop reordering and moving for requests and folders, inline renaming, and an **Explorer-Tab sync toggle** to automatically reveal and select the active tab's item.
+3. **Import from OpenAPI, Postman, Apifox & CLI Scripts**: Consolidated **Import** dropdown (alongside **Reload**) in the top bar supporting **OpenAPI 3.0** (YAML/JSON), **Postman** collections & environments (`.zip`), and native **Apifox** JSON exports—plus pasting **cURL**, **wget**, or **PowerShell** (`Invoke-WebRequest`) scripts directly in the **New HTTP Request** dialog.
+4. **Center Tabbed Workbench**: Open multiple HTTP requests, Project settings, Folder settings, and the Proxy interceptor as tabs with dirty indicators, active tab underline, drag-and-drop reordering, method badges, tab context menu (with save confirmation on close), session persistence (remembers open tabs and last responses), and resizable Request / Response split panes.
+5. **Full HTTP Request & Body Support**: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS` with toggleable Params (with automatic URL query parameter extraction), Headers, and Body modes (`None`, `JSON`, `Raw` Text/XML/HTML/JS/YAML, `x-www-form-urlencoded`, `Multipart` text + file, and `Binary`), plus response format auto-detection, manual syntax highlight switching, large response truncation above 1 MB (previewing 512 KB with **Load Full**), **Save as File** with toast click-to-reveal in your file manager, and a **Close** button to clear responses and free memory.
 6. **Response Examples & Meta Info Tree**: Save multiple response snapshots as named examples (**Save as Example** -> **Examples** tab) and automatically extract & merge JSON or XML response fields into an expandable **Meta Info** tree table with inline editable descriptions (non-JSON/XML responses skip extraction).
 7. **Post-Scripts (`gpui-shell` / QuickJS)**: Write JavaScript in the **Post-Script** tab (`request.postScript`) to run automatically after receiving a response—inspect `response` / `request` and mutate `environment.var` with automatic persistence to `*.env.yaml`. See [docs/post-script.md](docs/post-script.md).
 8. **Request Code Generation**: Convert any materialized request into ready-to-run snippets in the **Code** tab for **cURL**, **cURL (Win)**, **wget**, and **PowerShell** (`Invoke-WebRequest`), with one-click copy.
@@ -30,9 +30,10 @@ A native desktop API client and YAML-backed request workbench built with **Rust*
 
    ![Testrix DAG Example](docs/Screenshot-DAG.png)
 
-12. **CLI CRUD & Execution API for AI Agents**: Run `testrix [--workspace <DIR>] <project|folder|item|profile|var|package|share|notify> <action> ...` to perform validated JSON CRUD, run single items (`item run`) or package DAGs (`package run`, `package dag ...`), and automatically notify a running GUI instance to reload via IPC.
-13. **Preferences & 13-Language UI (i18n)**: Configure workspace directory (`~/.testrix/config.yaml`), session persistence, sharing credentials/access tokens, theme, and UI language (`English`, `Français`, `Deutsch`, `Español`, `Italiano`, `Português`, `Русский`, `العربية`, `Türkçe`, `日本語`, `한국어`, `简体中文`, `繁體中文`).
-14. **YAML-First Storage (`testrix.io/v1`)**: Every HTTP request is stored on disk as `*.request.yaml` alongside `testrix.project.yaml`, `_folder.yaml`, `environments/*.env.yaml`, and `.testrix-sets.yaml`. See [docs/yaml-spec.md](docs/yaml-spec.md).
+12. **Built-In MITM HTTP/HTTPS Proxy Interceptor (`testrix-proxy`)**: Intercept and inspect live HTTP/HTTPS traffic in a singleton workbench tab featuring SNI pre-check passthrough, non-TLS `CONNECT` auto-tunneling, SNI-based dynamic certificate signing (clamped to 366-day leaf validity), automatic bypass for pinned TLS hosts, binary/image response previews with **Save As** (and click-to-reveal toast), fast Windows process lookup via Win32 `GetExtendedTcpTable`, and guaranteed system proxy restoration on exit or crash.
+13. **CLI CRUD & Execution API for AI Agents**: Run `testrix [--workspace <DIR>] <project|folder|item|profile|var|package|share|notify> <action> ...` to perform validated JSON CRUD, run single items (`item run`) or package DAGs (`package run`, `package dag ...`), and automatically notify a running GUI instance to reload via IPC.
+14. **Preferences & 13-Language UI (i18n)**: Configure workspace directory (`~/.testrix/config.yaml`), session persistence, sharing credentials/access tokens, theme, and UI language (`English`, `Français`, `Deutsch`, `Español`, `Italiano`, `Português`, `Русский`, `العربية`, `Türkçe`, `日本語`, `한국어`, `简体中文`, `繁體中文`).
+15. **YAML-First Storage (`testrix.io/v1`)**: Every HTTP request is stored on disk as `*.request.yaml` alongside `testrix.project.yaml`, `_folder.yaml`, `environments/*.env.yaml`, and `.testrix-sets.yaml`. See [docs/yaml-spec.md](docs/yaml-spec.md).
 
 ## Usage
 
@@ -58,7 +59,7 @@ cargo run -p testrix-app -- profile merge --project "Starter Platform API" --pro
 
 ### 2. Core Workflows
 
-- **Create or Import APIs**: Use the right-side **Explorer** to create Projects, Folders, and Requests, or click **Import** to bring in an **OpenAPI 3.0** spec, **Postman `.zip`**, or **Apifox JSON** export.
+- **Create or Import APIs**: Use the right-side **Explorer** to create Projects, Folders, and Requests (or drag-and-drop and rename them inline), or click **Import** in the top bar to bring in an **OpenAPI 3.0** spec, **Postman `.zip`**, or **Apifox JSON** export.
 - **Configure Environments**: Select an active profile in the top-right dropdown and click **Env Vars** (`Cmd+E` / `Ctrl+E`) to edit `{{variable}}` values and secret variables.
 - **Send Requests & Inspect Responses**: Choose an HTTP method, enter a URL (or use `{{base_url}}`), configure Params/Headers/Body/Auth, and press **Send** (`Cmd+Enter` / `Ctrl+Enter`).
 - **Automate with Post-Scripts**: Open a request's **Post-Script** tab to extract tokens or values from `response.json()` into `environment.var["key"]` for subsequent requests.
@@ -97,6 +98,7 @@ cargo run -p testrix-app -- profile merge --project "Starter Platform API" --pro
 - `crates/testrix-core` — Pure domain models, auth inheritance resolution, `{{var}}` interpolation, request materialization, codegen, OpenAPI/Postman/Apifox importers, and explorer filtering (`thiserror`).
 - `crates/testrix-storage` — Atomic YAML persistence, directory scanner, validation, and starter workspace seeding (`yaml_serde`, `thiserror`).
 - `crates/testrix-http` — Async HTTP execution engine on `reqwest` + `tokio` with `CancellationToken` support (`thiserror`).
+- `crates/testrix-proxy` — MITM HTTP/HTTPS proxy interceptor with SNI pre-check passthrough, dynamic certificate signing, Windows process lookup, and guaranteed system proxy restoration.
 - `crates/testrix-app` — GPUI Kit desktop application (`testrix` binary), `gpui-shell` post-script runner, local network share server, i18n, and UI integration tests (`anyhow`, `tracing`).
 
 ## Development & Checks
