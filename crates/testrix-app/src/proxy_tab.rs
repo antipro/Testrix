@@ -2275,7 +2275,7 @@ impl ProxyTabView {
                                         .border_color(cx.theme().border.opacity(0.6))
                                         .child(
                                             div()
-                                                .w(px(168.))
+                                                .w(px(190.))
                                                 .flex_none()
                                                 .text_xs()
                                                 .font_medium()

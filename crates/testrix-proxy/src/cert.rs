@@ -11,6 +11,8 @@ use rcgen::{
     Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::{ServerConfig, pki_types::{CertificateDer, PrivateKeyDer}};
+#[cfg(target_os = "windows")]
+use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
 use crate::error::ProxyError;
@@ -413,7 +415,21 @@ pub fn is_ca_trusted_in_os(cert_path: &Path, sha256_fingerprint: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
         let _ = sha256_fingerprint;
-        false
+        let Ok(pem) = std::fs::read_to_string(cert_path) else {
+            return false;
+        };
+        let Ok(target_der) = parse_first_cert_der(&pem) else {
+            return false;
+        };
+        let sha1_hex = sha1_hex_compact(&target_der);
+        if sha1_hex.is_empty() {
+            return false;
+        }
+        // Check both CurrentUser\Root and LocalMachine\Root using certutil's SHA-1 thumbprint.
+        windows_store_has_sha1(&["-user", "-store", "Root", CA_COMMON_NAME], &sha1_hex)
+            || windows_store_has_sha1(&["-store", "Root", CA_COMMON_NAME], &sha1_hex)
+            || windows_store_has_sha1(&["-user", "-store", "Root"], &sha1_hex)
+            || windows_store_has_sha1(&["-store", "Root"], &sha1_hex)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -461,18 +477,28 @@ pub fn install_ca_in_os(cert_path: &Path) -> Result<String, ProxyError> {
         let output = cmd
             .output()
             .map_err(|err| ProxyError::Certificate(format!("failed running certutil: {err}")))?;
+        let raw_msg = format!(
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .trim()
+        .to_string();
         if output.status.success() {
+            if let Ok(pem) = std::fs::read_to_string(cert_path)
+                && let Ok(der) = parse_first_cert_der(&pem)
+            {
+                let sha1_hex = sha1_hex_compact(&der);
+                if !is_ca_trusted_in_os(cert_path, "") {
+                    return Err(ProxyError::Certificate(format!(
+                        "certutil exited 0 but certificate (SHA-1: {sha1_hex}) was not detected in Root store. Output: {raw_msg}"
+                    )));
+                }
+            }
             Ok("Installed into Windows Current User Root certificate store.".to_string())
         } else {
-            let msg = format!(
-                "{} {}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .trim()
-            .to_string();
             Err(ProxyError::Certificate(format!(
-                "Windows certificate install failed: {msg}"
+                "Windows certificate install failed: {raw_msg}"
             )))
         }
     }
@@ -572,6 +598,28 @@ pub fn remove_ca_from_os() -> Result<String, ProxyError> {
             )))
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn sha1_hex_compact(der: &[u8]) -> String {
+    let digest = Sha1::digest(der);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_store_has_sha1(args: &[&str], sha1_hex: &str) -> bool {
+    let mut cmd = Command::new("certutil");
+    cmd.args(args);
+    apply_no_window(&mut cmd);
+    cmd.output().is_ok_and(|out| {
+        if !out.status.success() {
+            return false;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout)
+            .replace([' ', ':', '-'], "")
+            .to_ascii_lowercase();
+        stdout.contains(sha1_hex)
+    })
 }
 
 #[cfg(target_os = "windows")]
