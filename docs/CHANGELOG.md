@@ -4,6 +4,24 @@ All notable changes to Testrix are documented in this file.
 
 ## [Unreleased]
 
+## [v1.6.0] - 2026-12-23
+
+### Added
+- Add a MITM HTTP/HTTPS proxy crate (`testrix-proxy`) and singleton interceptor tab in the workbench.
+- Support SNI pre-check passthrough, non-TLS `CONNECT` auto-tunneling, SNI-based certificate signing, and automatic bypass for pinned TLS hosts.
+- Add binary/image response previews in the proxy inspector with **Save As** and toast click-to-reveal for saved files.
+- Guarantee system proxy restoration on application exit or crash.
+
+### Changed
+- Upgrade `gpui-kit` and `gpui-shell` to `1.0.0` (resolved to `1.1.0` / `gpui 0.3.0`), adapting window opening to the async `open_window` API.
+- Move Import and Reload controls to the top bar.
+- Use Win32 `GetExtendedTcpTable` for faster process lookup in `testrix-proxy` with added tracing logs.
+
+### Fixed
+- Localize remaining UI strings across all supported languages (proxy, shares, environment editor, KV tables, tooltips, workspace dialog, preferences, package editor, and empty state).
+- Clamp generated leaf certificate validity to 366 days and improve Windows CA root store trust checks and install diagnostics (native DER match and SHA-1 Root store check).
+- Stop expiring sync/auth tokens by default in `node-web`.
+
 ## [v1.5.0] - 2026-12-16
 
 ### Added
