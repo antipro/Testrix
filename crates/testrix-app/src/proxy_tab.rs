@@ -2812,7 +2812,7 @@ fn suggest_body_filename(
     format!("{stem}.{ext}")
 }
 
-fn push_saved_file_notification(
+pub(crate) fn push_saved_file_notification(
     title: String,
     path: PathBuf,
     window: &mut Window,

@@ -2550,6 +2550,7 @@ impl RequestTabView {
         let suggested = suggest_response_filename(snapshot, req_name);
         let dir = self.default_response_save_dir();
         let bytes = response_bytes_to_save(snapshot);
+        let size = bytes.len();
         let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
 
         cx.spawn_in(window, async move |_, window| {
@@ -2559,8 +2560,19 @@ impl RequestTabView {
             window
                 .update(|window, cx| match result {
                     Ok(()) => {
-                        window.push_notification(
-                            format!("Saved response to {}.", path.display()),
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&suggested);
+                        crate::proxy_tab::push_saved_file_notification(
+                            format!(
+                                "{} {} ({})",
+                                crate::i18n::t("proxy_saved_title"),
+                                name,
+                                format_bytes(size)
+                            ),
+                            path.clone(),
+                            window,
                             cx,
                         );
                     }
