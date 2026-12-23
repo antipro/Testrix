@@ -595,6 +595,7 @@ impl TestrixApp {
                     }
                     return false;
                 }
+                app_entity.update(cx, |this, cx| this.shutdown_proxy(cx));
                 return true;
             }
 
@@ -612,6 +613,7 @@ impl TestrixApp {
                         }
                         return false;
                     }
+                    app_entity.update(cx, |this, cx| this.shutdown_proxy(cx));
                     cx.quit();
                     true
                 }
@@ -638,6 +640,15 @@ impl TestrixApp {
         app.sync_env_editor(window, cx);
         app.restore_or_open_initial_tabs(window, cx);
         if auto_sync_enabled {
+            match testrix_proxy::recover_system_proxy_on_startup() {
+                Ok(true) => {
+                    window.push_notification(crate::i18n::t("proxy_recovered_banner"), cx);
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed recovering leftover system proxy on startup");
+                }
+            }
             app.maybe_auto_git_sync(window, cx);
             app.start_ipc_reload_listener(window, cx);
         }
@@ -659,6 +670,7 @@ impl TestrixApp {
         if let Some(view) = self.proxy_view.clone() {
             view.update(cx, |p, _| p.shutdown());
         }
+        let _ = testrix_proxy::restore_global_system_proxy_now();
     }
 
     pub fn open_proxy_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2877,6 +2889,7 @@ impl TestrixApp {
 
     fn request_app_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.force_quit || self.share_sync_count == 0 {
+            self.shutdown_proxy(cx);
             cx.quit();
         } else if !self.exit_prompt_open {
             self.open_exit_sync_dialog(window, cx);

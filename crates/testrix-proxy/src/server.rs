@@ -190,12 +190,114 @@ pub fn start_proxy_server(
         info!("Testrix MITM proxy stopped");
     });
 
+    // Listen for OS termination signals (Ctrl+C, SIGTERM, Windows console close/logoff/shutdown)
+    // so system proxy settings are restored immediately even on abnormal process termination.
+    let sig_cancel = cancel.clone();
+    runtime.spawn(async move {
+        wait_for_termination_signal(&sig_cancel).await;
+    });
+
     Ok(ProxyHandle {
         local_addr,
         cancel,
         bypass,
         runtime,
     })
+}
+
+async fn wait_for_termination_signal(cancel: &CancellationToken) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sighup = signal(SignalKind::hangup()).ok();
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::signal::ctrl_c() => {
+                warn!("received SIGINT; restoring OS system proxy before exit");
+            }
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                warn!("received SIGTERM; restoring OS system proxy before exit");
+            }
+            _ = async {
+                if let Some(ref mut s) = sighup {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                warn!("received SIGHUP; restoring OS system proxy before exit");
+            }
+        }
+        cancel.cancel();
+        let _ = crate::system_proxy::restore_global_system_proxy_now();
+        std::process::exit(0);
+    }
+
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let mut ctrl_close = windows::ctrl_close().ok();
+        let mut ctrl_logoff = windows::ctrl_logoff().ok();
+        let mut ctrl_shutdown = windows::ctrl_shutdown().ok();
+        let mut ctrl_break = windows::ctrl_break().ok();
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::signal::ctrl_c() => {
+                warn!("received Ctrl+C; restoring OS system proxy before exit");
+            }
+            _ = async {
+                if let Some(ref mut s) = ctrl_close {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                warn!("received console close; restoring OS system proxy before exit");
+            }
+            _ = async {
+                if let Some(ref mut s) = ctrl_logoff {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                warn!("received Windows logoff; restoring OS system proxy before exit");
+            }
+            _ = async {
+                if let Some(ref mut s) = ctrl_shutdown {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                warn!("received Windows shutdown; restoring OS system proxy before exit");
+            }
+            _ = async {
+                if let Some(ref mut s) = ctrl_break {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                warn!("received Ctrl+Break; restoring OS system proxy before exit");
+            }
+        }
+        cancel.cancel();
+        let _ = crate::system_proxy::restore_global_system_proxy_now();
+        std::process::exit(0);
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        cancel.cancelled().await;
+    }
 }
 
 async fn accept_loop(listener: TcpListener, shared: Arc<SharedState>, cancel: CancellationToken) {

@@ -30,7 +30,7 @@ serde_json.workspace = true
 sha2 = "0.10.9"
 testrix-core.workspace = true
 thiserror.workspace = true
-tokio = { version = "1.53", features = ["rt-multi-thread", "fs", "io-util", "macros", "net", "sync", "time"] }
+tokio = { version = "1.53", features = ["rt-multi-thread", "fs", "io-util", "macros", "net", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 tokio-util.workspace = true
 tracing.workspace = true

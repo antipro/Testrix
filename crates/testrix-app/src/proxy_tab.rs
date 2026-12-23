@@ -21,6 +21,7 @@ use gpui_kit::{
         },
         h_flex,
         input::{Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState},
+        notification::Notification,
         resizable::{h_resizable, resizable_panel, v_resizable},
         scroll::ScrollableElement as _,
         switch::Switch,
@@ -771,8 +772,13 @@ impl ProxyTabView {
                     let _ = this.update(cx, |view, cx| match res {
                         Ok(()) => {
                             let msg = format!("Exported Root CA to {}.", path.display());
-                            view.status_banner = Some((msg.clone(), false));
-                            window.push_notification(msg, cx);
+                            view.status_banner = Some((msg, false));
+                            push_saved_file_notification(
+                                format!("{} CA (.pem)", crate::i18n::t("proxy_saved_title")),
+                                path.clone(),
+                                window,
+                                cx,
+                            );
                             cx.notify();
                         }
                         Err(err) => {
@@ -820,8 +826,13 @@ impl ProxyTabView {
             window
                 .update(|window, cx| match res {
                     Ok(()) => {
-                        window.push_notification(
-                            format!("Exported {count} exchange(s) to {}.", path.display()),
+                        push_saved_file_notification(
+                            format!(
+                                "{} HAR ({count})",
+                                crate::i18n::t("proxy_saved_title")
+                            ),
+                            path.clone(),
+                            window,
                             cx,
                         );
                     }
@@ -883,8 +894,15 @@ impl ProxyTabView {
             window
                 .update(|window, cx| match res {
                     Ok(()) => {
-                        window.push_notification(
-                            format!("Saved {} ({}) to {}.", suggested, format_bytes(size), path.display()),
+                        push_saved_file_notification(
+                            format!(
+                                "{} {} ({})",
+                                crate::i18n::t("proxy_saved_title"),
+                                suggested,
+                                format_bytes(size)
+                            ),
+                            path.clone(),
+                            window,
                             cx,
                         );
                     }
@@ -2792,4 +2810,62 @@ fn suggest_body_filename(
     };
     let stem = if is_response { "response" } else { "request" };
     format!("{stem}.{ext}")
+}
+
+fn push_saved_file_notification(
+    title: String,
+    path: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let path_display = path.display().to_string();
+    let path_for_click = path;
+    let hint = crate::i18n::t("proxy_click_to_reveal").to_string();
+    let note = Notification::new()
+        .title(title)
+        .content(move |_, _, cx| {
+            v_flex()
+                .gap_0p5()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().primary)
+                        .underline()
+                        .child(path_display.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(hint.clone()),
+                )
+                .into_any_element()
+        })
+        .on_click(move |_, _, _| {
+            reveal_in_file_manager(&path_for_click);
+        });
+    window.push_notification(note, cx);
+}
+
+fn reveal_in_file_manager(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let _ = std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let target = path.parent().unwrap_or(path);
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
 }

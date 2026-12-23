@@ -21,7 +21,10 @@ pub use model::{
 };
 pub use process::resolve_client_process;
 pub use server::{ProxyHandle, start_proxy_server};
-pub use system_proxy::SystemProxyManager;
+pub use system_proxy::{
+    SystemProxyManager, install_exit_cleanup_hooks, recover_system_proxy_on_startup,
+    restore_global_system_proxy_now,
+};
 pub use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 #[cfg(test)]

@@ -186,7 +186,8 @@ pub fn init_system_tray(
 
             if should_quit {
                 let _ = cx.update(|cx| {
-                    app_entity.update(cx, |app, _| {
+                    app_entity.update(cx, |app, cx| {
+                        app.shutdown_proxy(cx);
                         app.set_force_quit();
                     });
                     cx.quit();

@@ -553,6 +553,8 @@ fn tr_en(key: &str) -> Option<&'static str> {
         "proxy_bypass_reset" => "Reset Defaults",
         "proxy_bypass_apply" => "Apply Rules",
         "proxy_bypass_reset_done" => "Reset bypass rules to defaults.",
+        "proxy_saved_title" => "Saved",
+        "proxy_click_to_reveal" => "Click to reveal in folder",
         _ => return None,
     })
 }
@@ -3106,6 +3108,8 @@ fn tr_zh_cn(key: &str) -> Option<&'static str> {
         "proxy_bypass_reset" => "恢复默认",
         "proxy_bypass_apply" => "应用规则",
         "proxy_bypass_reset_done" => "已恢复默认绕过规则。",
+        "proxy_saved_title" => "已保存",
+        "proxy_click_to_reveal" => "点击打开所在文件夹并选中文件",
         _ => return None,
     })
 }
@@ -3419,6 +3423,8 @@ fn tr_zh_tw(key: &str) -> Option<&'static str> {
         "proxy_bypass_reset" => "重設預設值",
         "proxy_bypass_apply" => "套用規則",
         "proxy_bypass_reset_done" => "已重設為預設繞過規則。",
+        "proxy_saved_title" => "已儲存",
+        "proxy_click_to_reveal" => "點擊開啟資料夾並選取檔案",
         _ => return None,
     })
 }

@@ -1,11 +1,54 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::error::ProxyError;
+use crate::{error::ProxyError, model::default_proxy_dir};
 
 const BACKUP_FILE: &str = "system_proxy_backup.json";
+
+static ACTIVE_PROXY_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
+
+/// Registers the proxy directory for emergency cleanup and installs a panic hook that
+/// restores OS system proxy settings if any thread panics while system proxy is active.
+pub fn install_exit_cleanup_hooks(proxy_dir: &Path) {
+    let slot = ACTIVE_PROXY_DIR.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(proxy_dir.to_path_buf());
+    }
+
+    PANIC_HOOK_INSTALLED.get_or_init(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = restore_global_system_proxy_now();
+            prev(info);
+        }));
+    });
+}
+
+/// Synchronously restores any active/leftover OS system proxy using the registered proxy directory
+/// (or the default `~/.testrix/proxy` directory). Safe to call multiple times (idempotent).
+pub fn restore_global_system_proxy_now() -> Result<bool, ProxyError> {
+    let dir = ACTIVE_PROXY_DIR
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.clone()))
+        .unwrap_or_else(default_proxy_dir);
+    let mut mgr = SystemProxyManager::new(&dir);
+    mgr.recover_if_dirty()
+}
+
+/// Checks for and restores any leftover OS system proxy backup left behind by a crashed or
+/// force-killed previous session. Intended to be called unconditionally on app startup.
+pub fn recover_system_proxy_on_startup() -> Result<bool, ProxyError> {
+    let dir = default_proxy_dir();
+    install_exit_cleanup_hooks(&dir);
+    let mut mgr = SystemProxyManager::new(&dir);
+    mgr.recover_if_dirty()
+}
 
 /// Saved snapshot of the OS system proxy configuration prior to enabling Testrix proxy.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +120,9 @@ impl SystemProxyManager {
 
     /// Enables the OS HTTP/HTTPS proxy pointing to `host:port` and persists the previous snapshot.
     pub fn enable(&mut self, host: &str, port: u16, bypass_rules: &[String]) -> Result<(), ProxyError> {
+        if let Some(parent) = self.backup_path.parent() {
+            install_exit_cleanup_hooks(parent);
+        }
         if !self.backup_path.is_file() {
             let snapshot = capture_snapshot()?;
             if let Some(parent) = self.backup_path.parent() {
