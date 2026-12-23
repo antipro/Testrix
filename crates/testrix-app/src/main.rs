@@ -284,10 +284,17 @@ fn main() -> ExitCode {
         .with_assets(AllAssets)
         .run(move |cx| {
             init_app(cx);
-            let (window_handle, app_entity) =
-                open_main_window(workspace_dir, cx).expect("failed to open Testrix window");
-            init_system_tray(window_handle, app_entity, cx);
-            cx.activate(true);
+            let open_task = open_main_window(workspace_dir, cx);
+            cx.spawn(async move |cx| {
+                let (window_handle, app_entity) = open_task
+                    .await
+                    .expect("failed to open Testrix window");
+                cx.update(|cx| {
+                    init_system_tray(window_handle, app_entity, cx);
+                    cx.activate(true);
+                });
+            })
+            .detach();
         });
 
     ExitCode::SUCCESS

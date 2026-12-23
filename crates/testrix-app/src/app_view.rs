@@ -8597,8 +8597,8 @@ fn register_main_window_action<A: gpui_kit::Action>(
 pub fn open_main_window(
     workspace_dir: PathBuf,
     cx: &mut App,
-) -> gpui_kit::Result<(gpui_kit::AnyWindowHandle, Entity<TestrixApp>)> {
-    let window_bounds = gpui_kit::WindowBounds::centered(size(px(1360.), px(860.)), cx);
+) -> gpui_kit::Task<gpui_kit::Result<(gpui_kit::AnyWindowHandle, Entity<TestrixApp>)>> {
+    let window_bounds = gpui_kit::WindowBounds::centered(None, size(px(1360.), px(860.)), cx);
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         window_min_size: Some(size(px(960.), px(620.))),
@@ -8608,31 +8608,41 @@ pub fn open_main_window(
         ..TitleBar::window_options()
     };
 
-    let (handle, entity) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
         tracing::info!(actual_bounds = ?window.bounds(), viewport = ?window.viewport_size(), "created Testrix window");
         cx.new(|cx| TestrixApp::new(workspace_dir, window, cx))
-    })?;
-    let weak_app = entity.downgrade();
-    register_main_window_action::<OpenAbout>(handle, weak_app.clone(), cx, |this, window, cx| {
-        this.open_about_dialog(window, cx);
     });
-    register_main_window_action::<OpenPreferences>(
-        handle,
-        weak_app.clone(),
-        cx,
-        |this, window, cx| {
-            this.open_preferences_dialog(window, cx);
-        },
-    );
-    register_main_window_action::<Quit>(handle, weak_app, cx, |this, window, cx| {
-        this.request_app_exit(window, cx);
-    });
-    let _ = handle.update(cx, |_, window, _| {
-        window.set_window_title("Testrix — YAML API Workbench");
-        window.activate_window();
-    });
-    tracing::info!(?window_bounds, "opened main Testrix window");
-    Ok((handle, entity))
+    cx.spawn(async move |cx| {
+        let (handle, entity) = open_task.await?;
+        let weak_app = entity.downgrade();
+        cx.update(|cx| {
+            register_main_window_action::<OpenAbout>(
+                handle,
+                weak_app.clone(),
+                cx,
+                |this, window, cx| {
+                    this.open_about_dialog(window, cx);
+                },
+            );
+            register_main_window_action::<OpenPreferences>(
+                handle,
+                weak_app.clone(),
+                cx,
+                |this, window, cx| {
+                    this.open_preferences_dialog(window, cx);
+                },
+            );
+            register_main_window_action::<Quit>(handle, weak_app, cx, |this, window, cx| {
+                this.request_app_exit(window, cx);
+            });
+            let _ = handle.update(cx, |_, window, _| {
+                window.set_window_title("Testrix — YAML API Workbench");
+                window.activate_window();
+            });
+        });
+        tracing::info!(?window_bounds, "opened main Testrix window");
+        Ok((handle, entity))
+    })
 }
 
 fn utc_now_iso8601() -> String {

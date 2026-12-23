@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
+    AppContext as _, TestAppContext, px, size,
     test::{TestAppContextExt as _, TestWindowExt as _},
 };
 use tempfile::TempDir;
@@ -21,27 +21,13 @@ fn open_testrix_test_window(
     gpui_kit::WindowHandle<gpui_kit::base::Root>,
     gpui_kit::Entity<TestrixApp>,
 ) {
-    cx.update(|cx| {
-        let bounds = Bounds {
-            origin: Point::default(),
-            size: size(px(1280.), px(820.)),
-        };
-        let (window, content) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| TestrixApp::new_for_test(workspace_dir, window, cx)),
-        )
-        .expect("open test window");
-        (
-            window
-                .downcast::<gpui_kit::base::Root>()
-                .expect("Base Root"),
-            content,
-        )
-    })
+    let mut content = None;
+    let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| TestrixApp::new_for_test(workspace_dir, window, cx));
+        content = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    (window, content.expect("open test window content"))
 }
 
 #[gpui_kit::test]
@@ -334,6 +320,7 @@ async fn executes_http_request_with_inherited_folder_auth_and_env_interpolation(
         save_environment(dev_env).unwrap();
     }
 
+    cx.background_executor.allow_parking();
     cx.update(init_app);
     let (handle, _) = open_testrix_test_window(cx, dir.path().to_path_buf());
 
@@ -453,7 +440,7 @@ fn url_prefix_and_header_editable_comboboxes_select_and_edit(cx: &mut TestAppCon
         window.render_frame(cx);
         window
             .within("req-sections-req-users-create")
-            .click(1usize, cx);
+            .click(2usize, cx);
         window.render_frame(cx);
 
         assert!(
@@ -470,6 +457,8 @@ fn url_prefix_and_header_editable_comboboxes_select_and_edit(cx: &mut TestAppCon
                 .is_some(),
             "common headers dropdown should open on toggle click"
         );
+        window.click("req-headers-req-users-create-name-1-toggle", cx);
+        window.render_frame(cx);
 
         window.click("req-headers-req-users-create-add", cx);
         window.render_frame(cx);

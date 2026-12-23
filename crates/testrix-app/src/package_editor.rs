@@ -2643,10 +2643,7 @@ impl Render for PackageTabView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{
-        Bounds, Point, TestAppContext, WindowBounds, WindowOptions, size,
-        test::TestWindowExt as _,
-    };
+    use gpui_kit::{TestAppContext, size, test::TestWindowExt as _};
     use tempfile::TempDir;
     use testrix_core::PackageDag;
     use testrix_storage::ensure_seeded_workspace;
@@ -2696,33 +2693,23 @@ mod tests {
         let active_env = workspace.effective_environment();
         let global_env = workspace.global_environment.as_ref().map(|e| e.doc.clone());
 
-        let (window, pkg_view) = cx.update(|cx| {
-            let bounds = Bounds {
-                origin: Point::default(),
-                size: size(px(1200.), px(800.)),
-            };
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        PackageTabView::new(
-                            set,
-                            workspace,
-                            active_env,
-                            global_env,
-                            runner,
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .unwrap()
+        let mut content = None;
+        let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
+            let view = cx.new(|cx| {
+                PackageTabView::new(
+                    set,
+                    workspace,
+                    active_env,
+                    global_env,
+                    runner,
+                    window,
+                    cx,
+                )
+            });
+            content = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
         });
+        let pkg_view = content.expect("open test window content");
 
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);

@@ -426,10 +426,7 @@ impl Render for EditableCombobox {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{
-        Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
-        test::TestWindowExt as _,
-    };
+    use gpui_kit::{TestAppContext, px, size, test::TestWindowExt as _};
 
     use super::*;
 
@@ -442,38 +439,22 @@ mod tests {
             ComboboxOption::new("{{base_url_emr}}").with_detail("http://192.168.1.231:4433/emr"),
         ];
 
-        let (window, combo) = cx.update(|cx| {
-            let bounds = Bounds {
-                origin: Point::default(),
-                size: size(px(600.), px(400.)),
-            };
-            let (window, content) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        EditableCombobox::new(
-                            "url-prefix",
-                            "{{base_url}}",
-                            "{{base_url}}",
-                            options,
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .expect("open test window");
-            (
-                window
-                    .downcast::<gpui_kit::base::Root>()
-                    .expect("Base Root"),
-                content,
-            )
+        let mut content = None;
+        let window = cx.open_window(size(px(600.), px(400.)), |window, cx| {
+            let view = cx.new(|cx| {
+                EditableCombobox::new(
+                    "url-prefix",
+                    "{{base_url}}",
+                    "{{base_url}}",
+                    options,
+                    window,
+                    cx,
+                )
+            });
+            content = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
         });
+        let combo = content.expect("open test window content");
 
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);

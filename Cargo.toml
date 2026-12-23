@@ -24,8 +24,8 @@ testrix-http = { path = "crates/testrix-http" }
 testrix-proxy = { path = "crates/testrix-proxy" }
 
 # UI framework
-gpui-kit = { version = "0.10.0", features = ["tree-sitter-yaml", "tree-sitter-html", "tree-sitter-javascript"] }
-gpui-shell = { version = "0.10.0", default-features = false, features = ["quickjs"] }
+gpui-kit = { version = "1.0.0", features = ["tree-sitter-yaml", "tree-sitter-html", "tree-sitter-javascript"] }
+gpui-shell = { version = "1.0.0", default-features = false, features = ["gpui-pre", "quickjs"] }
 
 # Serialization & data formats
 quick-xml = "0.41.0"

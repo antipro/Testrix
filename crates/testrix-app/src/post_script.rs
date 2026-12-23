@@ -1046,7 +1046,7 @@ mod tests {
         visual_cx.run_until_parked();
 
         let value = visual_cx.read(|cx| editor.read(cx).value().to_string());
-        assert_eq!(value, "response\n");
+        assert_eq!(value, "response");
 
         // Type ".": completions for "response." are ["status", "reason", "headers", "body", ...].
         // Down once selects "reason", Up once returns to "status".
@@ -1064,6 +1064,6 @@ mod tests {
         visual_cx.run_until_parked();
 
         let value = visual_cx.read(|cx| editor.read(cx).value().to_string());
-        assert_eq!(value, "request.name\n");
+        assert_eq!(value, "request.name");
     }
 }
