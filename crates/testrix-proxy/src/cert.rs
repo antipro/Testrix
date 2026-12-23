@@ -14,6 +14,7 @@ use rustls::{ServerConfig, pki_types::{CertificateDer, PrivateKeyDer}};
 #[cfg(target_os = "windows")]
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
+use tracing::debug;
 
 use crate::error::ProxyError;
 
@@ -397,11 +398,17 @@ pub fn is_ca_trusted_in_os(cert_path: &Path, sha256_fingerprint: &str) -> bool {
         && let Ok(target_der) = parse_first_cert_der(&pem)
     {
         let native = rustls_native_certs::load_native_certs();
-        if native
+        let matched = native
             .certs
             .iter()
-            .any(|cert| cert.as_ref() == target_der.as_slice())
-        {
+            .any(|cert| cert.as_ref() == target_der.as_slice());
+        debug!(
+            native_certs = native.certs.len(),
+            native_errors = native.errors.len(),
+            matched,
+            "checked CA trust against OS native root store"
+        );
+        if matched {
             return true;
         }
     }

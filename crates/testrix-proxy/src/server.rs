@@ -386,6 +386,13 @@ async fn handle_http_request(
         Ok(resp) => resp,
         Err(err) => {
             let msg = format!("Upstream error ({host}:{port}): {err}");
+            warn!(
+                method = %method_str,
+                url = %full_url,
+                process = ?process.as_ref().map(|p| (&p.name, p.pid)),
+                error = %err,
+                "proxy upstream request failed"
+            );
             finish_error(&exchange, &shared, &msg, started);
             return Ok(simple_text_response(StatusCode::BAD_GATEWAY, &msg));
         }
@@ -476,6 +483,14 @@ async fn handle_connect(
         .read()
         .expect("bypass lock poisoned")
         .should_bypass(&host, port);
+
+    debug!(
+        host = %host,
+        port,
+        bypassed,
+        process = ?process.as_ref().map(|p| (&p.name, p.pid)),
+        "proxy CONNECT received"
+    );
 
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
@@ -584,6 +599,13 @@ async fn mitm_tls_tunnel(
     let tls_stream = match acceptor.accept(client_io).await {
         Ok(s) => s,
         Err(err) => {
+            warn!(
+                host = %host,
+                port,
+                process = ?process.as_ref().map(|p| (&p.name, p.pid)),
+                error = %err,
+                "MITM TLS handshake failed"
+            );
             emit_tls_error(
                 &shared,
                 process,
