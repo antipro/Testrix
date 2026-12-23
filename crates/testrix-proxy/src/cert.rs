@@ -189,16 +189,31 @@ impl CaManager {
 
     /// Returns a cached or freshly signed `rustls::ServerConfig` for `host` (DNS name or IP).
     pub fn server_config_for_host(&self, host: &str) -> Result<Arc<ServerConfig>, ProxyError> {
-        let normalized = host
-            .trim()
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_ascii_lowercase();
+        self.server_config_for_hosts(host, None)
+    }
+
+    /// Returns a cached or freshly signed `rustls::ServerConfig` covering `primary_host`
+    /// and an optional TLS `ClientHello` SNI hostname (e.g. when a client sends `CONNECT <ip>:443`
+    /// with a domain SNI inside `ClientHello`).
+    pub fn server_config_for_hosts(
+        &self,
+        primary_host: &str,
+        sni_host: Option<&str>,
+    ) -> Result<Arc<ServerConfig>, ProxyError> {
+        let normalized = normalize_host_for_san(primary_host);
+        let normalized_sni = sni_host
+            .map(normalize_host_for_san)
+            .filter(|s| !s.is_empty() && s != &normalized);
+        let cache_key = match &normalized_sni {
+            Some(sni) => format!("{normalized}|{sni}"),
+            None => normalized.clone(),
+        };
+
         if let Some(cached) = self
             .leaf_cache
             .lock()
             .expect("leaf_cache lock poisoned")
-            .get(&normalized)
+            .get(&cache_key)
         {
             return Ok(cached);
         }
@@ -227,7 +242,10 @@ impl CaManager {
                 rcgen::date_time_ymd(na.year(), na.month() as u8, na.day() as u8);
         }
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, normalized.clone());
+        dn.push(
+            DnType::CommonName,
+            normalized_sni.clone().unwrap_or_else(|| normalized.clone()),
+        );
         leaf_params.distinguished_name = dn;
         leaf_params.is_ca = IsCa::NoCa;
         leaf_params.key_usages = vec![
@@ -236,15 +254,12 @@ impl CaManager {
         ];
         leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
 
-        if let Ok(ip) = normalized.parse::<IpAddr>() {
-            leaf_params.subject_alt_names = vec![SanType::IpAddress(ip)];
-        } else {
-            let ia5 = normalized
-                .as_str()
-                .try_into()
-                .map_err(|err| ProxyError::Certificate(format!("invalid DNS SAN `{normalized}`: {err}")))?;
-            leaf_params.subject_alt_names = vec![SanType::DnsName(ia5)];
+        let mut sans = Vec::new();
+        if let Some(sni) = &normalized_sni {
+            sans.push(host_to_san(sni)?);
         }
+        sans.push(host_to_san(&normalized)?);
+        leaf_params.subject_alt_names = sans;
 
         let leaf_key = KeyPair::generate()
             .map_err(|err| ProxyError::Certificate(format!("failed generating leaf key: {err}")))?;
@@ -270,7 +285,7 @@ impl CaManager {
         self.leaf_cache
             .lock()
             .expect("leaf_cache lock poisoned")
-            .insert(normalized, Arc::clone(&arc_cfg));
+            .insert(cache_key, Arc::clone(&arc_cfg));
         Ok(arc_cfg)
     }
 
@@ -320,6 +335,24 @@ impl CaManager {
                 ),
             ]
         }
+    }
+}
+
+fn normalize_host_for_san(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase()
+}
+
+fn host_to_san(normalized: &str) -> Result<SanType, ProxyError> {
+    if let Ok(ip) = normalized.parse::<IpAddr>() {
+        Ok(SanType::IpAddress(ip))
+    } else {
+        let ia5 = normalized.try_into().map_err(|err| {
+            ProxyError::Certificate(format!("invalid DNS SAN `{normalized}`: {err}"))
+        })?;
+        Ok(SanType::DnsName(ia5))
     }
 }
 

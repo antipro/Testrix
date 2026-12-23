@@ -541,4 +541,122 @@ mod tests {
 
         proxy.stop();
     }
+
+    #[test]
+    fn proxy_auto_tunnels_non_tls_and_auto_bypasses_rejected_tls_hosts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let ca = Arc::new(CaManager::load_or_generate(dir.path().to_path_buf()).unwrap());
+        let (event_tx, mut event_rx) = unbounded_channel();
+        let cfg = ProxyConfig {
+            bind_host: "127.0.0.1".into(),
+            port: 0,
+            bypass_rules: vec![], // intentionally empty: no manual rules!
+            verify_upstream_tls: false,
+            max_body_bytes: 1024 * 1024,
+            auto_system_proxy: false,
+        };
+        let proxy = start_proxy_server(&cfg, Arc::clone(&ca), event_tx).unwrap();
+        let proxy_addr = proxy.local_addr();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 1. Raw non-TLS server (simulating custom protocol like DingTalk LWP over CONNECT).
+        let raw_addr = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 8];
+                sock.read_exact(&mut buf).await.unwrap();
+                sock.write_all(&buf).await.unwrap();
+            });
+            addr
+        });
+
+        rt.block_on(async {
+            let mut tcp = TcpStream::connect(proxy_addr).await.unwrap();
+            let req = format!("CONNECT {raw_addr} HTTP/1.1\r\nHost: {raw_addr}\r\n\r\n");
+            tcp.write_all(req.as_bytes()).await.unwrap();
+            let mut resp_buf = [0u8; 128];
+            let n = tcp.read(&mut resp_buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&resp_buf[..n]).starts_with("HTTP/1.1 200"));
+            tcp.write_all(b"LWP-PING").await.unwrap();
+            let mut echo = [0u8; 8];
+            tcp.read_exact(&mut echo).await.unwrap();
+            assert_eq!(&echo, b"LWP-PING");
+        });
+
+        // 2. Pinned TLS server: first attempt rejects MITM CA -> auto-bypassed -> second attempt
+        // goes straight through raw passthrough!
+        let pinned_addr = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4];
+                sock.read_exact(&mut buf).await.unwrap();
+                sock.write_all(b"PASS").await.unwrap();
+            });
+            addr
+        });
+
+        // First attempt: client uses empty root store so it rejects our MITM cert.
+        rt.block_on(async {
+            let mut tcp = TcpStream::connect(proxy_addr).await.unwrap();
+            let req = format!("CONNECT {pinned_addr} HTTP/1.1\r\nHost: {pinned_addr}\r\n\r\n");
+            tcp.write_all(req.as_bytes()).await.unwrap();
+            let mut resp_buf = [0u8; 128];
+            let n = tcp.read(&mut resp_buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&resp_buf[..n]).starts_with("HTTP/1.1 200"));
+
+            let empty_roots = RootCertStore::empty();
+            let client_cfg = ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(empty_roots)
+            .with_no_client_auth();
+            let connector = TlsConnector::from(Arc::new(client_cfg));
+            let sni = ServerName::try_from("127.0.0.1".to_string()).unwrap();
+            assert!(connector.connect(sni, tcp).await.is_err());
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(80));
+
+        // Second attempt to the exact same host:port transparently tunnels raw bytes!
+        rt.block_on(async {
+            let mut tcp = TcpStream::connect(proxy_addr).await.unwrap();
+            let req = format!("CONNECT {pinned_addr} HTTP/1.1\r\nHost: {pinned_addr}\r\n\r\n");
+            tcp.write_all(req.as_bytes()).await.unwrap();
+            let mut resp_buf = [0u8; 128];
+            let n = tcp.read(&mut resp_buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&resp_buf[..n]).starts_with("HTTP/1.1 200"));
+            tcp.write_all(b"TEST").await.unwrap();
+            let mut echo = [0u8; 4];
+            tcp.read_exact(&mut echo).await.unwrap();
+            assert_eq!(&echo, b"PASS");
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let mut saw_tls_err = false;
+        let mut saw_tunnel = false;
+        while let Ok(ev) = event_rx.try_recv() {
+            if let ProxyEvent::ExchangeUpdated(ex) = ev {
+                if ex.kind == CaptureKind::TlsError {
+                    saw_tls_err = true;
+                }
+                if ex.kind == CaptureKind::TunnelBypass {
+                    saw_tunnel = true;
+                }
+            }
+        }
+        assert!(saw_tls_err);
+        assert!(saw_tunnel);
+
+        proxy.stop();
+    }
 }

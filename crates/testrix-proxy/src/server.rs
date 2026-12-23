@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     net::SocketAddr,
     pin::Pin,
     sync::{
@@ -28,11 +29,11 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_rustls::{LazyConfigAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -88,6 +89,9 @@ impl Drop for ProxyHandle {
 struct SharedState {
     ca: Arc<CaManager>,
     bypass: Arc<RwLock<BypassMatcher>>,
+    /// Hosts whose clients rejected MITM TLS (e.g. SSL pinning / custom CA); automatically
+    /// switched to raw TCP passthrough on subsequent connections so apps stay connected.
+    auto_bypass: RwLock<HashSet<String>>,
     upstream_tls: Arc<ClientConfig>,
     listen_addr: SocketAddr,
     max_body_bytes: usize,
@@ -102,6 +106,22 @@ impl SharedState {
 
     fn emit(&self, event: ProxyEvent) {
         let _ = self.event_tx.send(event);
+    }
+
+    fn is_auto_bypassed(&self, host: &str, port: u16) -> bool {
+        let key = format!("{}:{port}", host.trim().to_ascii_lowercase());
+        self.auto_bypass
+            .read()
+            .expect("auto_bypass lock poisoned")
+            .contains(&key)
+    }
+
+    fn mark_auto_bypass(&self, host: &str, port: u16) {
+        let key = format!("{}:{port}", host.trim().to_ascii_lowercase());
+        let mut set = self.auto_bypass.write().expect("auto_bypass lock poisoned");
+        if set.len() < 2048 {
+            set.insert(key);
+        }
     }
 
     fn is_self_target(&self, host: &str, port: u16) -> bool {
@@ -154,6 +174,7 @@ pub fn start_proxy_server(
     let shared = Arc::new(SharedState {
         ca,
         bypass: Arc::clone(&bypass),
+        auto_bypass: RwLock::new(HashSet::new()),
         upstream_tls,
         listen_addr: local_addr,
         max_body_bytes: config.max_body_bytes.max(64 * 1024),
@@ -482,7 +503,8 @@ async fn handle_connect(
         .bypass
         .read()
         .expect("bypass lock poisoned")
-        .should_bypass(&host, port);
+        .should_bypass(&host, port)
+        || shared.is_auto_bypassed(&host, port);
 
     debug!(
         host = %host,
@@ -514,13 +536,15 @@ async fn handle_connect(
         .expect("valid 200 CONNECT response")
 }
 
-async fn tunnel_passthrough(
-    mut client_io: TokioIo<Upgraded>,
+async fn tunnel_passthrough<S>(
+    mut client_io: S,
     shared: Arc<SharedState>,
     process: Option<ProcessInfo>,
     host: String,
     port: u16,
-) {
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let started = Instant::now();
     let started_at = Utc::now();
     let id = shared.alloc_id();
@@ -581,13 +605,72 @@ async fn tunnel_passthrough(
 }
 
 async fn mitm_tls_tunnel(
-    client_io: TokioIo<Upgraded>,
+    mut client_io: TokioIo<Upgraded>,
     shared: Arc<SharedState>,
     process: Option<ProcessInfo>,
     host: String,
     port: u16,
 ) {
-    let server_cfg = match shared.ca.server_config_for_host(&host) {
+    // 1. Peek the first bytes of the tunnel to detect non-TLS protocols (e.g. DingTalk LWP,
+    // raw TCP, MQTT, custom binary protocols tunneled over CONNECT :443).
+    let mut peek = [0u8; 5];
+    let n = match tokio::time::timeout(Duration::from_secs(5), client_io.read(&mut peek)).await {
+        Ok(Ok(0)) => return,
+        Ok(Ok(n)) => n,
+        Ok(Err(err)) => {
+            debug!(host = %host, port, error = %err, "CONNECT tunnel closed before first byte");
+            return;
+        }
+        Err(_) => {
+            debug!(host = %host, port, "CONNECT tunnel timed out waiting for ClientHello");
+            return;
+        }
+    };
+
+    let prefixed = PrefixedStream::new(client_io, peek[..n].to_vec());
+    if !looks_like_tls_client_hello(&peek[..n]) {
+        info!(
+            host = %host,
+            port,
+            first_bytes = ?&peek[..n],
+            process = ?process.as_ref().map(|p| (&p.name, p.pid)),
+            "non-TLS protocol over CONNECT; transparently tunneling"
+        );
+        tunnel_passthrough(prefixed, shared, process, host, port).await;
+        return;
+    }
+
+    // 2. Inspect TLS ClientHello to extract real SNI (crucial when client connects to an IP
+    // like `CONNECT 124.239.14.175:443` while validating a domain SNI inside ClientHello).
+    let start_handshake =
+        match LazyConfigAcceptor::new(rustls::server::Acceptor::default(), prefixed).await {
+            Ok(start) => start,
+            Err(err) => {
+                warn!(
+                    host = %host,
+                    port,
+                    process = ?process.as_ref().map(|p| (&p.name, p.pid)),
+                    error = %err,
+                    "failed reading TLS ClientHello; auto-bypassing host for retries"
+                );
+                shared.mark_auto_bypass(&host, port);
+                emit_tls_error(
+                    &shared,
+                    process,
+                    &host,
+                    port,
+                    &format!("TLS ClientHello error (auto-switched to passthrough on retry): {err}"),
+                );
+                return;
+            }
+        };
+
+    let sni_host = start_handshake
+        .client_hello()
+        .server_name()
+        .map(str::to_string);
+
+    let server_cfg = match shared.ca.server_config_for_hosts(&host, sni_host.as_deref()) {
         Ok(cfg) => cfg,
         Err(err) => {
             emit_tls_error(&shared, process, &host, port, &err.to_string());
@@ -595,23 +678,32 @@ async fn mitm_tls_tunnel(
         }
     };
 
-    let acceptor = TlsAcceptor::from(server_cfg);
-    let tls_stream = match acceptor.accept(client_io).await {
+    let tls_stream = match start_handshake.into_stream(server_cfg).await {
         Ok(s) => s,
         Err(err) => {
+            // Client rejected our MITM certificate (SSL pinning or custom built-in CA).
+            // Automatically mark host:port for raw TCP passthrough so the client's immediate
+            // retry succeeds transparently without manual bypass rules.
+            shared.mark_auto_bypass(&host, port);
+            if let Some(sni) = &sni_host {
+                shared.mark_auto_bypass(sni, port);
+            }
             warn!(
                 host = %host,
+                sni = ?sni_host,
                 port,
                 process = ?process.as_ref().map(|p| (&p.name, p.pid)),
                 error = %err,
-                "MITM TLS handshake failed"
+                "MITM TLS handshake rejected; auto-switched host to passthrough for retries"
             );
             emit_tls_error(
                 &shared,
                 process,
                 &host,
                 port,
-                &format!("TLS handshake rejected by client (untrusted CA or SSL pinning?): {err}"),
+                &format!(
+                    "TLS handshake rejected by client (SSL pinning / custom CA) — auto-switched to passthrough for retries: {err}"
+                ),
             );
             return;
         }
@@ -619,7 +711,8 @@ async fn mitm_tls_tunnel(
 
     let negotiated_h2 = tls_stream.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
     let io = TokioIo::new(tls_stream);
-    let authority = Some((host.clone(), port));
+    let authority_host = sni_host.unwrap_or(host);
+    let authority = Some((authority_host.clone(), port));
 
     let svc = service_fn(move |req: Request<Incoming>| {
         handle_http_request(
@@ -647,8 +740,64 @@ async fn mitm_tls_tunnel(
     if let Err(err) = res {
         let msg = err.to_string();
         if !msg.contains("connection closed") && !msg.contains("incomplete message") {
-            debug!(host = %host, port, error = %msg, "MITM client connection ended");
+            debug!(host = %authority_host, port, error = %msg, "MITM client connection ended");
         }
+    }
+}
+
+fn looks_like_tls_client_hello(bytes: &[u8]) -> bool {
+    bytes.len() >= 3 && bytes[0] == 0x16 && bytes[1] == 0x03 && bytes[2] <= 0x04
+}
+
+/// Async stream wrapper that replays already-peeked prefix bytes before reading from `inner`.
+struct PrefixedStream<S> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: S,
+}
+
+impl<S> PrefixedStream<S> {
+    fn new(inner: S, prefix: Vec<u8>) -> Self {
+        Self {
+            prefix,
+            pos: 0,
+            inner,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for PrefixedStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.pos < self.prefix.len() {
+            let remaining = &self.prefix[self.pos..];
+            let to_copy = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..to_copy]);
+            self.pos += to_copy;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
