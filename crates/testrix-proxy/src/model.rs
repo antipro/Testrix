@@ -13,6 +13,8 @@ use crate::error::ProxyError;
 pub const DEFAULT_BIND_HOST: &str = "127.0.0.1";
 /// Default local bind port for the explicit HTTP/HTTPS proxy.
 pub const DEFAULT_BIND_PORT: u16 = 8899;
+/// Default local bind port for the optional SOCKS5 proxy listener.
+pub const DEFAULT_SOCKS_PORT: u16 = 8898;
 /// Default maximum captured body bytes per request or response side (2 MB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Default maximum number of exchanges kept in memory inside the proxy view.
@@ -47,6 +49,10 @@ pub struct ProxyConfig {
     pub bind_host: String,
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default = "default_true")]
+    pub socks_enabled: bool,
+    #[serde(default = "default_socks_port")]
+    pub socks_port: u16,
     #[serde(default = "default_bypass_rules")]
     pub bypass_rules: Vec<String>,
     #[serde(default = "default_true")]
@@ -65,6 +71,10 @@ const fn default_port() -> u16 {
     DEFAULT_BIND_PORT
 }
 
+const fn default_socks_port() -> u16 {
+    DEFAULT_SOCKS_PORT
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -78,6 +88,8 @@ impl Default for ProxyConfig {
         Self {
             bind_host: default_bind_host(),
             port: default_port(),
+            socks_enabled: true,
+            socks_port: default_socks_port(),
             bypass_rules: default_bypass_rules(),
             verify_upstream_tls: true,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,

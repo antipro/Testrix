@@ -149,6 +149,7 @@ pub(crate) struct ProxyTabView {
     search_input: Entity<InputState>,
     host_input: Entity<InputState>,
     port_input: Entity<InputState>,
+    socks_port_input: Entity<InputState>,
     max_body_mb_input: Entity<InputState>,
     bypass_textarea: Entity<TextareaState>,
     req_body_editor: Entity<EditorState>,
@@ -218,6 +219,11 @@ impl ProxyTabView {
                 .placeholder("8899")
                 .default_value(config.port.to_string())
         });
+        let socks_port_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("8898")
+                .default_value(config.socks_port.to_string())
+        });
         let max_mb = (config.max_body_bytes as f64 / (1024.0 * 1024.0)).max(0.25);
         let max_mb_str = if (max_mb.fract()).abs() < 0.01 {
             format!("{}", max_mb.round() as usize)
@@ -283,6 +289,7 @@ impl ProxyTabView {
             search_input,
             host_input,
             port_input,
+            socks_port_input,
             max_body_mb_input,
             bypass_textarea,
             req_body_editor,
@@ -332,7 +339,11 @@ impl ProxyTabView {
 
     pub(crate) fn listen_addr_label(&self) -> String {
         if let Some(handle) = &self.proxy_handle {
-            handle.local_addr().to_string()
+            if let Some(socks) = handle.socks_addr() {
+                format!("{} / SOCKS5 :{}", handle.local_addr(), socks.port())
+            } else {
+                handle.local_addr().to_string()
+            }
         } else {
             self.config.listen_addr_display()
         }
@@ -363,6 +374,10 @@ impl ProxyTabView {
         let port: u16 = port_raw
             .parse()
             .map_err(|_| format!("Invalid port: `{port_raw}`"))?;
+        let socks_port_raw = self.socks_port_input.read(cx).value().trim().to_string();
+        let socks_port: u16 = socks_port_raw
+            .parse()
+            .map_err(|_| format!("Invalid SOCKS5 port: `{socks_port_raw}`"))?;
 
         let mb_raw = self.max_body_mb_input.read(cx).value().trim().to_string();
         let mb: f64 = mb_raw
@@ -384,6 +399,7 @@ impl ProxyTabView {
 
         self.config.bind_host = host;
         self.config.port = port;
+        self.config.socks_port = socks_port;
         self.config.max_body_bytes = max_body_bytes;
         self.config.bypass_rules = bypass_rules;
         Ok(())
@@ -452,6 +468,7 @@ impl ProxyTabView {
         };
 
         let actual_addr = handle.local_addr();
+        let actual_socks_port = handle.socks_addr().map(|a| a.port());
         self.proxy_handle = Some(handle);
         self.poll_generation = self.poll_generation.wrapping_add(1);
         let poll_gen = self.poll_generation;
@@ -462,22 +479,30 @@ impl ProxyTabView {
             } else {
                 &self.config.bind_host
             };
-            if let Err(err) =
-                self.system_proxy
-                    .enable(host, actual_addr.port(), &self.config.bypass_rules)
-            {
+            if let Err(err) = self.system_proxy.enable(
+                host,
+                actual_addr.port(),
+                actual_socks_port,
+                &self.config.bypass_rules,
+            ) {
                 self.status_banner = Some((
                     format!("Proxy started on {actual_addr}, but system proxy failed: {err}"),
                     true,
                 ));
             } else {
+                let socks_note = actual_socks_port
+                    .map(|p| format!(" / SOCKS5 :{p}"))
+                    .unwrap_or_default();
                 self.status_banner = Some((
-                    format!("Listening on {actual_addr} (System Proxy ON)"),
+                    format!("Listening on {actual_addr}{socks_note} (System Proxy ON)"),
                     false,
                 ));
             }
         } else {
-            self.status_banner = Some((format!("Listening on {actual_addr}"), false));
+            let socks_note = actual_socks_port
+                .map(|p| format!(" / SOCKS5 :{p}"))
+                .unwrap_or_default();
+            self.status_banner = Some((format!("Listening on {actual_addr}{socks_note}"), false));
         }
 
         // Background poller drains proxy events onto the UI entity without blocking GPUI.
@@ -571,10 +596,17 @@ impl ProxyTabView {
                 &self.config.bind_host
             };
             let port = handle.local_addr().port();
-            match self.system_proxy.enable(host, port, &self.config.bypass_rules) {
+            let socks_port = handle.socks_addr().map(|a| a.port());
+            match self
+                .system_proxy
+                .enable(host, port, socks_port, &self.config.bypass_rules)
+            {
                 Ok(()) => {
+                    let socks_note = socks_port
+                        .map(|p| format!(" / SOCKS5 :{p}"))
+                        .unwrap_or_default();
                     self.status_banner = Some((
-                        format!("System proxy enabled ({host}:{port})"),
+                        format!("System proxy enabled ({host}:{port}{socks_note})"),
                         false,
                     ));
                 }
@@ -2337,6 +2369,22 @@ impl ProxyTabView {
                             )
                             .child(
                                 v_flex()
+                                    .w(px(120.))
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(crate::i18n::t("proxy_socks_port")),
+                                    )
+                                    .child(
+                                        Input::new(&self.socks_port_input)
+                                            .small()
+                                            .disabled(running || !self.config.socks_enabled),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
                                     .w(px(150.))
                                     .gap_1()
                                     .child(
@@ -2346,6 +2394,38 @@ impl ProxyTabView {
                                             .child(crate::i18n::t("proxy_max_body_mb")),
                                     )
                                     .child(Input::new(&self.max_body_mb_input).small()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .pt_1()
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_medium()
+                                            .child(crate::i18n::t("proxy_socks_enable")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(crate::i18n::t("proxy_socks_enable_desc")),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("proxy-socks-enable-toggle")
+                                    .checked(self.config.socks_enabled)
+                                    .disabled(running)
+                                    .on_change(cx.listener(|this, next: &bool, _, cx| {
+                                        this.config.socks_enabled = *next;
+                                        let _ = this.config.save(&this.proxy_dir);
+                                        cx.notify();
+                                    })),
                             ),
                     )
                     .child(

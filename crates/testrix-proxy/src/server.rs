@@ -20,7 +20,6 @@ use http_body_util::{BodyExt as _, Full, combinators::BoxBody};
 use hyper::{
     body::{Body, Frame, Incoming},
     service::service_fn,
-    upgrade::Upgraded,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::{
@@ -29,7 +28,7 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
@@ -50,9 +49,10 @@ use crate::{
 
 type ProxyBoxBody = BoxBody<Bytes, hyper::Error>;
 
-/// Running instance handle for the local HTTP/HTTPS MITM proxy server.
+/// Running instance handle for the local HTTP/HTTPS (and optional SOCKS5) MITM proxy server.
 pub struct ProxyHandle {
     local_addr: SocketAddr,
+    socks_addr: Option<SocketAddr>,
     cancel: CancellationToken,
     bypass: Arc<RwLock<BypassMatcher>>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -61,6 +61,10 @@ pub struct ProxyHandle {
 impl ProxyHandle {
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    pub fn socks_addr(&self) -> Option<SocketAddr> {
+        self.socks_addr
     }
 
     pub fn update_bypass_rules(&self, rules: &[String]) {
@@ -94,6 +98,7 @@ struct SharedState {
     auto_bypass: RwLock<HashSet<String>>,
     upstream_tls: Arc<ClientConfig>,
     listen_addr: SocketAddr,
+    socks_listen_addr: Option<SocketAddr>,
     max_body_bytes: usize,
     next_id: AtomicU64,
     event_tx: mpsc::UnboundedSender<ProxyEvent>,
@@ -125,7 +130,11 @@ impl SharedState {
     }
 
     fn is_self_target(&self, host: &str, port: u16) -> bool {
-        if port != self.listen_addr.port() {
+        let matches_port = port == self.listen_addr.port()
+            || self
+                .socks_listen_addr
+                .is_some_and(|addr| port == addr.port());
+        if !matches_port {
             return false;
         }
         let h = host
@@ -167,6 +176,24 @@ pub fn start_proxy_server(
         reason: err.to_string(),
     })?;
 
+    let socks_listener = if config.socks_enabled {
+        let socks_bind = format!("{}:{}", config.bind_host.trim(), config.socks_port);
+        let listener = runtime.block_on(TcpListener::bind(&socks_bind)).map_err(|err| {
+            ProxyError::Bind {
+                addr: socks_bind.clone(),
+                reason: err.to_string(),
+            }
+        })?;
+        let addr = listener.local_addr().map_err(|err| ProxyError::Bind {
+            addr: socks_bind,
+            reason: err.to_string(),
+        })?;
+        Some((listener, addr))
+    } else {
+        None
+    };
+    let socks_addr = socks_listener.as_ref().map(|(_, addr)| *addr);
+
     let upstream_tls = build_upstream_tls_config(config.verify_upstream_tls)?;
     let bypass = Arc::new(RwLock::new(BypassMatcher::new(&config.bypass_rules)));
     let cancel = CancellationToken::new();
@@ -177,18 +204,29 @@ pub fn start_proxy_server(
         auto_bypass: RwLock::new(HashSet::new()),
         upstream_tls,
         listen_addr: local_addr,
+        socks_listen_addr: socks_addr,
         max_body_bytes: config.max_body_bytes.max(64 * 1024),
         next_id: AtomicU64::new(1),
         event_tx,
     });
 
-    info!(addr = %local_addr, "Testrix MITM proxy started");
+    info!(addr = %local_addr, socks_addr = ?socks_addr, "Testrix MITM proxy started");
 
     let loop_cancel = cancel.clone();
+    let http_shared = Arc::clone(&shared);
     runtime.spawn(async move {
-        accept_loop(listener, shared, loop_cancel).await;
+        accept_loop(listener, http_shared, loop_cancel).await;
         info!("Testrix MITM proxy stopped");
     });
+
+    if let Some((s_listener, s_addr)) = socks_listener {
+        let socks_cancel = cancel.clone();
+        let socks_shared = Arc::clone(&shared);
+        runtime.spawn(async move {
+            socks5_accept_loop(s_listener, s_addr, socks_shared, socks_cancel).await;
+            info!("Testrix SOCKS5 proxy stopped");
+        });
+    }
 
     // Listen for OS termination signals (Ctrl+C, SIGTERM, Windows console close/logoff/shutdown)
     // so system proxy settings are restored immediately even on abnormal process termination.
@@ -199,6 +237,7 @@ pub fn start_proxy_server(
 
     Ok(ProxyHandle {
         local_addr,
+        socks_addr,
         cancel,
         bypass,
         runtime,
@@ -386,7 +425,7 @@ async fn handle_http_request(
     let id = shared.alloc_id();
 
     let (scheme, host, port, path, full_url) =
-        resolve_target(&req, tls_authority.as_ref());
+        resolve_target(&req, tls_authority.as_ref(), default_kind);
 
     if shared.is_self_target(&host, port) {
         return Ok(simple_text_response(
@@ -706,13 +745,150 @@ async fn tunnel_passthrough<S>(
     }
 }
 
-async fn mitm_tls_tunnel(
-    mut client_io: TokioIo<Upgraded>,
+async fn socks5_accept_loop(
+    listener: TcpListener,
+    listen_addr: SocketAddr,
+    shared: Arc<SharedState>,
+    cancel: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, peer_addr)) => {
+                        let _ = stream.set_nodelay(true);
+                        let shared = Arc::clone(&shared);
+                        tokio::spawn(async move {
+                            let proc_info = lookup_process_with_timeout(peer_addr, listen_addr).await;
+                            if let Err(err) = handle_socks5_client(stream, shared, proc_info).await {
+                                debug!(peer = %peer_addr, error = %err, "SOCKS5 client connection ended");
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "SOCKS5 accept error");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Minimal RFC 1928 SOCKS5 handler (`No Auth`, `CONNECT` for IPv4/domain/IPv6).
+/// Routes decrypted HTTPS through the MITM pipeline, plain HTTP through `handle_http_request`,
+/// and arbitrary binary TCP through transparent passthrough.
+async fn handle_socks5_client(
+    mut stream: TcpStream,
+    shared: Arc<SharedState>,
+    process: Option<ProcessInfo>,
+) -> std::io::Result<()> {
+    // 1. Greeting: [VER, NMETHODS, METHODS...]
+    let mut header = [0u8; 2];
+    stream.read_exact(&mut header).await?;
+    if header[0] != 0x05 {
+        return Ok(());
+    }
+    let mut methods = vec![0u8; header[1] as usize];
+    stream.read_exact(&mut methods).await?;
+    if !methods.contains(&0x00) {
+        stream.write_all(&[0x05, 0xFF]).await?;
+        return Ok(());
+    }
+    stream.write_all(&[0x05, 0x00]).await?;
+
+    // 2. Request: [VER, CMD, RSV, ATYP, DST.ADDR, DST.PORT]
+    let mut req_hdr = [0u8; 4];
+    stream.read_exact(&mut req_hdr).await?;
+    if req_hdr[0] != 0x05 {
+        return Ok(());
+    }
+    let cmd = req_hdr[1];
+    let atyp = req_hdr[3];
+    let host = match atyp {
+        0x01 => {
+            let mut ip = [0u8; 4];
+            stream.read_exact(&mut ip).await?;
+            std::net::Ipv4Addr::from(ip).to_string()
+        }
+        0x03 => {
+            let mut len_buf = [0u8; 1];
+            stream.read_exact(&mut len_buf).await?;
+            let mut domain = vec![0u8; len_buf[0] as usize];
+            stream.read_exact(&mut domain).await?;
+            String::from_utf8_lossy(&domain).into_owned()
+        }
+        0x04 => {
+            let mut ip = [0u8; 16];
+            stream.read_exact(&mut ip).await?;
+            format!("[{}]", std::net::Ipv6Addr::from(ip))
+        }
+        _ => {
+            // Address type not supported (0x08).
+            let _ = stream
+                .write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return Ok(());
+        }
+    };
+    let mut port_buf = [0u8; 2];
+    stream.read_exact(&mut port_buf).await?;
+    let port = u16::from_be_bytes(port_buf);
+
+    if cmd != 0x01 {
+        // Command not supported (0x07).
+        let _ = stream
+            .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return Ok(());
+    }
+
+    if shared.is_self_target(&host, port) {
+        // Connection not allowed by ruleset (0x02).
+        let _ = stream
+            .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return Ok(());
+    }
+
+    let bypassed = shared
+        .bypass
+        .read()
+        .expect("bypass lock poisoned")
+        .should_bypass(&host, port)
+        || shared.is_auto_bypassed(&host, port);
+
+    debug!(
+        host = %host,
+        port,
+        bypassed,
+        process = ?process.as_ref().map(|p| (&p.name, p.pid)),
+        "SOCKS5 CONNECT received"
+    );
+
+    // Reply success (0x00) with dummy bound address so the client starts sending its protocol.
+    stream
+        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+        .await?;
+
+    if bypassed {
+        tunnel_passthrough(stream, shared, process, host, port).await;
+    } else {
+        mitm_tls_tunnel(stream, shared, process, host, port).await;
+    }
+    Ok(())
+}
+
+async fn mitm_tls_tunnel<S>(
+    mut client_io: S,
     shared: Arc<SharedState>,
     process: Option<ProcessInfo>,
     host: String,
     port: u16,
-) {
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     // 1. Peek the 5-byte TLS record header to detect non-TLS protocols (e.g. DingTalk LWP,
     // raw TCP, MQTT, custom binary protocols tunneled over CONNECT :443).
     let mut hdr = [0u8; 5];
@@ -748,6 +924,33 @@ async fn mitm_tls_tunnel(
     }
 
     if read_len < 5 || !looks_like_tls_client_hello(&hdr[..read_len]) {
+        let prefixed = PrefixedStream::new(client_io, hdr[..read_len].to_vec());
+        if looks_like_http_request(&hdr[..read_len]) {
+            debug!(
+                host = %host,
+                port,
+                process = ?process.as_ref().map(|p| (&p.name, p.pid)),
+                "plain HTTP over tunnel; capturing via HTTP/1 handler"
+            );
+            let io = TokioIo::new(prefixed);
+            let authority = Some((host.clone(), port));
+            let svc = service_fn(move |req: Request<Incoming>| {
+                handle_http_request(
+                    req,
+                    Arc::clone(&shared),
+                    process.clone(),
+                    authority.clone(),
+                    CaptureKind::Http,
+                )
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .preserve_header_case(true)
+                .title_case_headers(true)
+                .serve_connection(io, svc)
+                .with_upgrades()
+                .await;
+            return;
+        }
         info!(
             host = %host,
             port,
@@ -755,7 +958,6 @@ async fn mitm_tls_tunnel(
             process = ?process.as_ref().map(|p| (&p.name, p.pid)),
             "non-TLS protocol over CONNECT; transparently tunneling"
         );
-        let prefixed = PrefixedStream::new(client_io, hdr[..read_len].to_vec());
         tunnel_passthrough(prefixed, shared, process, host, port).await;
         return;
     }
@@ -912,6 +1114,19 @@ async fn mitm_tls_tunnel(
 
 fn looks_like_tls_client_hello(bytes: &[u8]) -> bool {
     bytes.len() >= 3 && bytes[0] == 0x16 && bytes[1] == 0x03 && bytes[2] <= 0x04
+}
+
+fn looks_like_http_request(bytes: &[u8]) -> bool {
+    const METHODS: &[&[u8]] = &[
+        b"GET ",
+        b"POST ",
+        b"PUT ",
+        b"DELET",
+        b"HEAD ",
+        b"OPTIO",
+        b"PATCH",
+    ];
+    METHODS.iter().any(|m| bytes.starts_with(m))
 }
 
 /// Extracts the RFC 6066 SNI hostname from a raw TLS Handshake (`ClientHello`) record
@@ -1474,19 +1689,26 @@ fn finish_error(
 fn resolve_target(
     req: &Request<Incoming>,
     tls_authority: Option<&(String, u16)>,
+    default_kind: CaptureKind,
 ) -> (String, String, u16, String, String) {
     if let Some((host, port)) = tls_authority {
+        let scheme = if default_kind == CaptureKind::Http {
+            "http"
+        } else {
+            "https"
+        };
+        let default_port = if scheme == "http" { 80 } else { 443 };
         let path = req
             .uri()
             .path_and_query()
             .map(|pq| pq.as_str().to_string())
             .unwrap_or_else(|| "/".to_string());
-        let url = if *port == 443 {
-            format!("https://{host}{path}")
+        let url = if *port == default_port {
+            format!("{scheme}://{host}{path}")
         } else {
-            format!("https://{host}:{port}{path}")
+            format!("{scheme}://{host}:{port}{path}")
         };
-        return ("https".to_string(), host.clone(), *port, path, url);
+        return (scheme.to_string(), host.clone(), *port, path, url);
     }
 
     let uri = req.uri();

@@ -68,6 +68,10 @@ enum ProxySnapshot {
         http_port: String,
         https_host: String,
         https_port: String,
+        #[serde(default)]
+        socks_host: String,
+        #[serde(default)]
+        socks_port: String,
         ignore_hosts: String,
     },
 }
@@ -124,8 +128,15 @@ impl SystemProxyManager {
         Ok(true)
     }
 
-    /// Enables the OS HTTP/HTTPS proxy pointing to `host:port` and persists the previous snapshot.
-    pub fn enable(&mut self, host: &str, port: u16, bypass_rules: &[String]) -> Result<(), ProxyError> {
+    /// Enables the OS HTTP/HTTPS (and optional SOCKS5) proxy pointing to `host` and persists
+    /// the previous snapshot.
+    pub fn enable(
+        &mut self,
+        host: &str,
+        port: u16,
+        socks_port: Option<u16>,
+        bypass_rules: &[String],
+    ) -> Result<(), ProxyError> {
         if let Some(parent) = self.backup_path.parent() {
             install_exit_cleanup_hooks(parent);
         }
@@ -145,7 +156,7 @@ impl SystemProxyManager {
             })?;
         }
 
-        apply_proxy(host, port, bypass_rules)?;
+        apply_proxy(host, port, socks_port, bypass_rules)?;
         self.active = true;
         Ok(())
     }
@@ -208,7 +219,12 @@ fn capture_snapshot() -> Result<ProxySnapshot, ProxyError> {
 }
 
 #[cfg(target_os = "macos")]
-fn apply_proxy(host: &str, port: u16, bypass_rules: &[String]) -> Result<(), ProxyError> {
+fn apply_proxy(
+    host: &str,
+    port: u16,
+    socks_port: Option<u16>,
+    bypass_rules: &[String],
+) -> Result<(), ProxyError> {
     let services = list_macos_services()?;
     if services.is_empty() {
         return Err(ProxyError::SystemProxy(
@@ -216,6 +232,7 @@ fn apply_proxy(host: &str, port: u16, bypass_rules: &[String]) -> Result<(), Pro
         ));
     }
     let port_str = port.to_string();
+    let socks_port_str = socks_port.map(|p| p.to_string());
     let mut applied_any = false;
     let mut last_err = None;
     for service in services {
@@ -223,10 +240,15 @@ fn apply_proxy(host: &str, port: u16, bypass_rules: &[String]) -> Result<(), Pro
         let r2 = run_networksetup(&["-setwebproxystate", &service, "on"]);
         let r3 = run_networksetup(&["-setsecurewebproxy", &service, host, &port_str]);
         let r4 = run_networksetup(&["-setsecurewebproxystate", &service, "on"]);
-        // Disable any pre-existing SOCKS5 proxy (e.g. Clash/Surge on 127.0.0.1:7890) while
-        // Testrix is active, because Chrome on macOS prefers SOCKS over HTTP/HTTPS proxies.
-        // The exact previous SOCKS setting is captured and restored on stop/exit.
-        let _ = run_networksetup(&["-setsocksfirewallproxystate", &service, "off"]);
+        if let Some(ref sp) = socks_port_str {
+            let _ = run_networksetup(&["-setsocksfirewallproxy", &service, host, sp]);
+            let _ = run_networksetup(&["-setsocksfirewallproxystate", &service, "on"]);
+        } else {
+            // Disable any pre-existing SOCKS5 proxy (e.g. Clash/Surge on 127.0.0.1:7890) while
+            // Testrix is active, because Chrome on macOS prefers SOCKS over HTTP/HTTPS proxies.
+            // The exact previous SOCKS setting is captured and restored on stop/exit.
+            let _ = run_networksetup(&["-setsocksfirewallproxystate", &service, "off"]);
+        }
         let mut bypass_args = vec!["-setproxybypassdomains".to_string(), service];
         let cleaned_bypass: Vec<String> = bypass_rules
             .iter()
@@ -416,8 +438,17 @@ fn capture_snapshot() -> Result<ProxySnapshot, ProxyError> {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_proxy(host: &str, port: u16, bypass_rules: &[String]) -> Result<(), ProxyError> {
-    let server = format!("{host}:{port}");
+fn apply_proxy(
+    host: &str,
+    port: u16,
+    socks_port: Option<u16>,
+    bypass_rules: &[String],
+) -> Result<(), ProxyError> {
+    let server = if let Some(sp) = socks_port {
+        format!("http={host}:{port};https={host}:{port};socks={host}:{sp}")
+    } else {
+        format!("{host}:{port}")
+    };
     let mut override_parts: Vec<String> = bypass_rules
         .iter()
         .map(|s| s.trim().to_string())
@@ -541,13 +572,20 @@ fn capture_snapshot() -> Result<ProxySnapshot, ProxyError> {
         http_port: gsettings_get("org.gnome.system.proxy.http", "port").unwrap_or_else(|_| "0".into()),
         https_host: gsettings_get("org.gnome.system.proxy.https", "host").unwrap_or_default(),
         https_port: gsettings_get("org.gnome.system.proxy.https", "port").unwrap_or_else(|_| "0".into()),
+        socks_host: gsettings_get("org.gnome.system.proxy.socks", "host").unwrap_or_default(),
+        socks_port: gsettings_get("org.gnome.system.proxy.socks", "port").unwrap_or_else(|_| "0".into()),
         ignore_hosts: gsettings_get("org.gnome.system.proxy", "ignore-hosts")
             .unwrap_or_else(|_| "['localhost', '127.0.0.0/8', '::1']".into()),
     })
 }
 
 #[cfg(target_os = "linux")]
-fn apply_proxy(host: &str, port: u16, bypass_rules: &[String]) -> Result<(), ProxyError> {
+fn apply_proxy(
+    host: &str,
+    port: u16,
+    socks_port: Option<u16>,
+    bypass_rules: &[String],
+) -> Result<(), ProxyError> {
     let port_str = port.to_string();
     let ignore_list: Vec<String> = bypass_rules
         .iter()
@@ -560,6 +598,13 @@ fn apply_proxy(host: &str, port: u16, bypass_rules: &[String]) -> Result<(), Pro
     gsettings_set("org.gnome.system.proxy.http", "port", &port_str)?;
     gsettings_set("org.gnome.system.proxy.https", "host", host)?;
     gsettings_set("org.gnome.system.proxy.https", "port", &port_str)?;
+    if let Some(sp) = socks_port {
+        let _ = gsettings_set("org.gnome.system.proxy.socks", "host", host);
+        let _ = gsettings_set("org.gnome.system.proxy.socks", "port", &sp.to_string());
+    } else {
+        let _ = gsettings_set("org.gnome.system.proxy.socks", "host", "");
+        let _ = gsettings_set("org.gnome.system.proxy.socks", "port", "0");
+    }
     gsettings_set("org.gnome.system.proxy", "ignore-hosts", &ignore_hosts)?;
     gsettings_set("org.gnome.system.proxy", "mode", "manual")?;
     Ok(())
@@ -573,6 +618,8 @@ fn restore_snapshot(snapshot: &ProxySnapshot) -> Result<(), ProxyError> {
         http_port,
         https_host,
         https_port,
+        socks_host,
+        socks_port,
         ignore_hosts,
     } = snapshot
     else {
@@ -582,6 +629,10 @@ fn restore_snapshot(snapshot: &ProxySnapshot) -> Result<(), ProxyError> {
     let _ = gsettings_set("org.gnome.system.proxy.http", "port", http_port);
     let _ = gsettings_set("org.gnome.system.proxy.https", "host", https_host.trim_matches('\''));
     let _ = gsettings_set("org.gnome.system.proxy.https", "port", https_port);
+    if !socks_port.is_empty() {
+        let _ = gsettings_set("org.gnome.system.proxy.socks", "host", socks_host.trim_matches('\''));
+        let _ = gsettings_set("org.gnome.system.proxy.socks", "port", socks_port);
+    }
     let _ = gsettings_set("org.gnome.system.proxy", "ignore-hosts", ignore_hosts);
     gsettings_set("org.gnome.system.proxy", "mode", mode.trim_matches('\''))
 }
@@ -624,7 +675,12 @@ fn capture_snapshot() -> Result<ProxySnapshot, ProxyError> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-fn apply_proxy(_host: &str, _port: u16, _bypass_rules: &[String]) -> Result<(), ProxyError> {
+fn apply_proxy(
+    _host: &str,
+    _port: u16,
+    _socks_port: Option<u16>,
+    _bypass_rules: &[String],
+) -> Result<(), ProxyError> {
     Err(ProxyError::SystemProxy(
         "system proxy configuration is not supported on this OS".to_string(),
     ))

@@ -17,7 +17,8 @@ pub use export::{exchange_to_curl, exchange_to_request_doc, export_har_1_2};
 pub use model::{
     BypassMatcher, CaptureKind, CapturedBody, CapturedExchange, CapturedHeader, ContentCategory,
     DEFAULT_BIND_HOST, DEFAULT_BIND_PORT, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_EXCHANGES,
-    ProcessInfo, ProxyConfig, ProxyEvent, default_bypass_rules, default_proxy_dir,
+    DEFAULT_SOCKS_PORT, ProcessInfo, ProxyConfig, ProxyEvent, default_bypass_rules,
+    default_proxy_dir,
 };
 pub use process::resolve_client_process;
 pub use server::{ProxyHandle, start_proxy_server};
@@ -196,6 +197,8 @@ mod tests {
         let cfg = ProxyConfig {
             bind_host: "127.0.0.1".into(),
             port: 0,
+            socks_enabled: false,
+            socks_port: 0,
             bypass_rules: vec!["bypass.local".into()],
             verify_upstream_tls: false,
             max_body_bytes: 1024 * 1024,
@@ -406,6 +409,8 @@ mod tests {
         let cfg = ProxyConfig {
             bind_host: "127.0.0.1".into(),
             port: 0,
+            socks_enabled: false,
+            socks_port: 0,
             bypass_rules: vec!["127.0.0.1:0".into()], // updated below dynamically
             verify_upstream_tls: false,
             max_body_bytes: 1024 * 1024,
@@ -553,6 +558,8 @@ mod tests {
         let cfg = ProxyConfig {
             bind_host: "127.0.0.1".into(),
             port: 0,
+            socks_enabled: false,
+            socks_port: 0,
             bypass_rules: vec![], // intentionally empty: no manual rules!
             verify_upstream_tls: false,
             max_body_bytes: 1024 * 1024,
@@ -681,5 +688,178 @@ mod tests {
             server::extract_sni_from_tls_record(&record).as_deref(),
             Some("tls-desktop.dingtalk.com")
         );
+    }
+
+    #[test]
+    fn socks5_proxy_intercepts_plain_http_and_https_mitm() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let ca = Arc::new(CaManager::load_or_generate(dir.path().to_path_buf()).unwrap());
+        let ca_der = ca.cert_der();
+
+        let (event_tx, mut event_rx) = unbounded_channel();
+        let cfg = ProxyConfig {
+            bind_host: "127.0.0.1".into(),
+            port: 0,
+            socks_enabled: true,
+            socks_port: 0,
+            bypass_rules: vec![],
+            verify_upstream_tls: false,
+            max_body_bytes: 1024 * 1024,
+            auto_system_proxy: false,
+        };
+        let proxy = start_proxy_server(&cfg, Arc::clone(&ca), event_tx).unwrap();
+        let socks_addr = proxy.socks_addr().expect("SOCKS5 listener enabled");
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let http_upstream = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (sock, _) = listener.accept().await.unwrap();
+                let io = TokioIo::new(sock);
+                let svc = service_fn(|_req: Request<hyper::body::Incoming>| async move {
+                    Ok::<_, hyper::Error>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Full::new(Bytes::from_static(br#"{"via":"socks5-http"}"#)))
+                            .unwrap(),
+                    )
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(io, svc)
+                    .await;
+            });
+            addr
+        });
+
+        let https_upstream = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut srv_cfg = (*ca.server_config_for_host("127.0.0.1").unwrap()).clone();
+            srv_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(srv_cfg));
+            tokio::spawn(async move {
+                let (sock, _) = listener.accept().await.unwrap();
+                let tls = acceptor.accept(sock).await.unwrap();
+                let io = TokioIo::new(tls);
+                let svc = service_fn(|_req: Request<hyper::body::Incoming>| async move {
+                    Ok::<_, hyper::Error>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Full::new(Bytes::from_static(br#"{"via":"socks5-https"}"#)))
+                            .unwrap(),
+                    )
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(io, svc)
+                    .await;
+            });
+            addr
+        });
+
+        async fn socks5_connect(socks_addr: std::net::SocketAddr, target: std::net::SocketAddr) -> TcpStream {
+            let mut s = TcpStream::connect(socks_addr).await.unwrap();
+            // Greeting: VER=5, NMETHODS=1, METHOD=0 (No Auth)
+            s.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+            let mut greet_resp = [0u8; 2];
+            s.read_exact(&mut greet_resp).await.unwrap();
+            assert_eq!(greet_resp, [0x05, 0x00]);
+            // CONNECT IPv4
+            let ip = match target.ip() {
+                std::net::IpAddr::V4(v4) => v4.octets(),
+                _ => panic!("expected IPv4"),
+            };
+            let port = target.port().to_be_bytes();
+            let mut req = [0u8; 10];
+            req[0] = 0x05;
+            req[1] = 0x01;
+            req[2] = 0x00;
+            req[3] = 0x01;
+            req[4..8].copy_from_slice(&ip);
+            req[8..10].copy_from_slice(&port);
+            s.write_all(&req).await.unwrap();
+            let mut conn_resp = [0u8; 10];
+            s.read_exact(&mut conn_resp).await.unwrap();
+            assert_eq!(conn_resp[0], 0x05);
+            assert_eq!(conn_resp[1], 0x00);
+            s
+        }
+
+        // 1. Plain HTTP over SOCKS5
+        rt.block_on(async {
+            let stream = socks5_connect(socks_addr, http_upstream).await;
+            let io = TokioIo::new(stream);
+            let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let req = Request::builder()
+                .method("GET")
+                .uri("/s5-http")
+                .header("host", http_upstream.to_string())
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let resp = sender.send_request(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body.as_ref(), br#"{"via":"socks5-http"}"#);
+        });
+
+        // 2. HTTPS MITM over SOCKS5
+        rt.block_on(async {
+            let stream = socks5_connect(socks_addr, https_upstream).await;
+            let mut roots = RootCertStore::empty();
+            roots.add(CertificateDer::from(ca_der)).unwrap();
+            let client_cfg = ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            let connector = TlsConnector::from(Arc::new(client_cfg));
+            let sni = ServerName::try_from("127.0.0.1".to_string()).unwrap();
+            let tls = connector.connect(sni, stream).await.unwrap();
+            let io = TokioIo::new(tls);
+            let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let req = Request::builder()
+                .method("GET")
+                .uri("/s5-https")
+                .header("host", https_upstream.to_string())
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let resp = sender.send_request(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body.as_ref(), br#"{"via":"socks5-https"}"#);
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let mut by_id = std::collections::BTreeMap::new();
+        while let Ok(ev) = event_rx.try_recv() {
+            if let ProxyEvent::ExchangeUpdated(ex) = ev {
+                by_id.insert(ex.id, *ex);
+            }
+        }
+        let entries: Vec<CapturedExchange> = by_id.into_values().collect();
+        assert!(
+            entries.iter().any(|e| e.kind == CaptureKind::Http && e.scheme == "http" && e.path == "/s5-http"),
+            "missing SOCKS5 plain HTTP entry in {entries:?}"
+        );
+        assert!(
+            entries.iter().any(|e| e.kind == CaptureKind::HttpsMitm && e.scheme == "https" && e.path == "/s5-https"),
+            "missing SOCKS5 HTTPS MITM entry in {entries:?}"
+        );
+
+        proxy.stop();
     }
 }
