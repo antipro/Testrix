@@ -4,6 +4,19 @@ All notable changes to Testrix are documented in this file.
 
 ## [Unreleased]
 
+## [v1.7.0] - 2026-12-27
+
+### Added
+- Add a SOCKS5 listener and OS system proxy support in `testrix-proxy` and the proxy tab.
+- Allow revealing a saved response file in the file manager directly from the save toast notification.
+
+### Changed
+- Update `README.md` for GPUI Kit 1.0 and recent features.
+
+### Fixed
+- Pin the Linux release workflow runner to `ubuntu-24.04` so generated `.deb` and `.rpm` packages remain compatible with glibc `2.39` (Ubuntu 24.04 LTS and newer).
+- Snapshot, disable, and restore the macOS SOCKS proxy alongside HTTP/HTTPS system proxy settings.
+
 ## [v1.6.0] - 2026-12-23
 
 ### Added
