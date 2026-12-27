@@ -4,6 +4,11 @@ All notable changes to Testrix are documented in this file.
 
 ## [Unreleased]
 
+## [v1.7.1] - 2026-12-27
+
+### Fixed
+- Initialize GTK (`gtk::init()`) and pump pending GTK events on Linux before creating the `tray-icon` menu, fixing a startup panic (`GTK has not been initialized`) on Linux desktops.
+
 ## [v1.7.0] - 2026-12-27
 
 ### Added

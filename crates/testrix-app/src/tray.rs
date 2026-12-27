@@ -122,6 +122,12 @@ pub fn init_system_tray(
     app_entity: Entity<TestrixApp>,
     cx: &mut App,
 ) {
+    #[cfg(target_os = "linux")]
+    if let Err(err) = gtk::init() {
+        warn!(error = %err, "failed initializing GTK for system tray");
+        return;
+    }
+
     let icon = match load_tray_icon() {
         Ok(icon) => icon,
         Err(err) => {
@@ -156,6 +162,11 @@ pub fn init_system_tray(
             cx.background_executor()
                 .timer(Duration::from_millis(120))
                 .await;
+
+            #[cfg(target_os = "linux")]
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
 
             let mut should_show = poll_show_window_event();
             let mut should_quit = false;
