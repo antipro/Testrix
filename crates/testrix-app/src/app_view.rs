@@ -8593,6 +8593,13 @@ fn register_main_window_action<A: gpui_kit::Action>(
     });
 }
 
+#[cfg(target_os = "linux")]
+fn load_linux_window_icon() -> Option<Arc<image::RgbaImage>> {
+    image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .ok()
+        .map(|img| Arc::new(img.to_rgba8()))
+}
+
 /// Opens the main Testrix desktop window with native titlebar integration.
 pub fn open_main_window(
     workspace_dir: PathBuf,
@@ -8603,8 +8610,11 @@ pub fn open_main_window(
         window_bounds: Some(window_bounds),
         window_min_size: Some(size(px(960.), px(620.))),
         kind: gpui_kit::WindowKind::Normal,
+        app_id: Some("testrix".to_string()),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui_kit::WindowDecorations::Client),
+        #[cfg(target_os = "linux")]
+        icon: load_linux_window_icon(),
         ..TitleBar::window_options()
     };
 

@@ -79,6 +79,12 @@ assets = [
     { source = "../../docs/SKILL.md", dest = "/usr/share/testrix/SKILL.md", mode = "644" },
 ]
 post_install_script = """
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+fi
 SKILL_SRC="/usr/share/testrix/SKILL.md"
 if [ -f "$SKILL_SRC" ]; then
     TARGET_USER=""
